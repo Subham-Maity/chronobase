@@ -193,6 +193,7 @@ impl OsKeyringVault {
         }
     }
 
+    #[cfg(windows)]
     fn target_name(key: &str) -> String {
         format!("ChronoBase:{key}")
     }
