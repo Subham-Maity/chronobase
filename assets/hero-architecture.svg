@@ -28,7 +28,7 @@
   <rect width="880" height="510" rx="16" fill="url(#glowR)"/>
 
   <!-- Header -->
-  <text x="32" y="40" fill="#F5F5F4" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700" letter-spacing="-0.3">ChronoBase v1.0.1: Local-First Native Rust Architecture</text>
+  <text x="32" y="40" fill="#F5F5F4" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="700" letter-spacing="-0.3">ChronoBase v1.0.1: Encrypted Backup, VPS Pull &amp; S3 Platform</text>
   <text x="32" y="60" fill="#A8A29E" font-family="system-ui, -apple-system, sans-serif" font-size="12">Zero cloud lock-in · Zero Node/Docker bloat · Encrypted single binary (~5 MB installer) for Desktop, CLI, Daemon &amp; VPS Agent</text>
 
   <!-- Architecture Row -->

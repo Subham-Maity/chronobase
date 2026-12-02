@@ -1,7 +1,7 @@
 <div align="center">
 
 # ChronoBase
-### Local-first native database backup manager for PostgreSQL, MongoDB, MySQL, SQLite, and Redis, built in pure Rust + Slint.
+### Back up, encrypt, migrate, and verify PostgreSQL, MongoDB, MySQL, SQLite, and Redis across local, VPS, and S3 in one ~5 MB Rust app. Zero cloud fees, zero open DB ports, S3 Object Lock, and 1-click Forensic Freeze.
 
 ## [Guide with Steps](./GUIDE.md)
 
