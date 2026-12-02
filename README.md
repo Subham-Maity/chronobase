@@ -22,7 +22,7 @@ No Node.js runtime. No Express server. No webview. Just **Rust + Slint + Tokio**
 ![100% Local](https://img.shields.io/badge/privacy-100%25%20local-10b981)
 
 [**Download**](https://github.com/Subham-Maity/chronobase/releases) ·
-[**v1 to Rust Rewrite**](#from-chronobase-v1-node-to-pure-rust) ·
+[**All Features**](#all-features-and-why-they-matter) ·
 [**Features & Security**](#features-and-security-engine) ·
 [**VPS Pull & Migration**](#vps-pull-bridge-and-db-to-db-migration) ·
 [**Installation**](#installation) ·
@@ -36,22 +36,42 @@ No Node.js runtime. No Express server. No webview. Just **Rust + Slint + Tokio**
 
 ---
 
-## From ChronoBase v1 (Node) to Pure Rust
+## All Features and Why They Matter
 
-The original [ChronoBase v1 (`d695de05d8e5966a39b9e0b37e612e182ab9eb48`)](https://github.com/Subham-Maity/chronobase/tree/d695de05d8e5966a39b9e0b37e612e182ab9eb48) proved you can manage PostgreSQL and MongoDB backups locally without cloud lock-in using Node.js, Express, `node-cron`, and a vanilla-JS browser UI.
+Whether you are a solo founder, developer, or team member, here is **every feature** in ChronoBase explained in plain English:
 
-**ChronoBase** replaces the entire Node/browser stack with a single native binary that reads and migrates your existing `v1` `chronobase-data.json` seamlessly:
-
-| Layer | ChronoBase v1 (Node.js) | ChronoBase (Pure Rust + Slint) |
-|---|---|---|
-| **Runtime & UI** | Node.js + Express + `http://localhost:3420` browser tab | **Single native Slint desktop app** (`femtovg` GPU + `software` CPU fallback) |
-| **Concurrency** | Event-loop callbacks + per-schedule `node-cron` timers | **Dedicated `current_thread` Tokio runtime** + single sleep-until-next `ScheduleRunner` |
-| **Command Execution** | `child_process.exec("pg_dump \"url\"")` shell strings | **Zero shell invocation** (`tokio::process::Command` argv arrays + `kill_on_drop` + timeouts) |
-| **Credential Safety** | Raw database passwords passed on CLI `argv` | **`PGPASSWORD` env** for Postgres + **`0600` temp config** for MongoDB + `Secret` redaction |
-| **Restore Safety** | Plain `pg_dump` / `mongorestore` without clean overwrite | **`--clean --if-exists --no-owner`**, **`psql -v ON_ERROR_STOP=1 --single-transaction`**, **`mongorestore --drop`** |
-| **Persistence** | Direct `fs.writeFileSync`; corrupt JSON silently wiped | **Atomic temp + `sync_all` + rename**, `fs4` advisory lock, `.corrupt-<ts>` preservation |
-| **Portability** | Stale absolute `file_path` entries broke across machines | **Relative paths + automatic re-basing** of legacy `v1` absolute paths on load |
-| **Automation** | Required keeping the Express web server running | **Built-in `--headless` daemon** + `backup` / `list` CLI subcommands |
+| # | Feature | What It Is (Plain English) | Why You Should Use It |
+|---|---|---|---|
+| 1 | **5 Database Engines** | Backs up **PostgreSQL, MongoDB, MySQL/MariaDB, SQLite, and Redis**. | Protect all your app databases and caches from one simple desktop app. |
+| 2 | **One-Click & Group Backups** | Click **Back up all**, **Back up group**, or back up one DB at a time. | Take instant safety copies before updates, deployments, or risky changes. |
+| 3 | **Organized History & Folder Reveal** | Groups every backup by **Project Group** and **Date** with a **Folder** button. | Never hunt through folders; click one icon to open the exact backup file. |
+| 4 | **Safe One-Click Restore** | Restores a backup back into the **Same DB** (with automatic safety backup + typed name confirmation) or a **Different DB**. | Recover from accidental deletes without risking a blind overwrite. |
+| 5 | **Partial Table / Collection Restore** | Restore only specific tables or collections instead of the entire database. | Fix one broken table in minutes without wiping the rest of your data. |
+| 6 | **DB-to-DB One-Click Migration** | Copy any database directly into another (e.g., server → local laptop) with version checks. | Clone production data to your laptop or move between servers effortlessly. |
+| 7 | **Encrypted VPS Pull Bridge** | Runs a tiny agent on your VPS (`--agent`) so your laptop can pull backups securely without opening database ports. | Back up private server databases safely; the temporary VPS file is auto-deleted after download. |
+| 8 | **Automatic Cron Schedules & Run Now** | Set daily/hourly/weekly/monthly schedules with an instant **Run** button and missed-run catch-up. | Set it once and never forget a backup again—even if your PC was asleep. |
+| 9 | **System Tray & Auto-Start** | Toggle **Run in background** and **Run on OS startup** from the sidebar, or install as a native OS service. | Keeps your scheduled backups running silently even when you close the window. |
+| 10 | **Automatic Retention & GFS Rules** | Automatically cleans up old backups by count, age, or calendar buckets (hourly/daily/weekly/monthly/yearly). | Saves disk space automatically while **always keeping your newest healthy backup**. |
+| 11 | **Legal Hold (Pinning)** | Click **Pin** on any important backup (tax year, audit, pre-launch). | Guarantees auto-cleanup and accidental deletes can never erase that snapshot. |
+| 12 | **Forensic Freeze ("I'm Hacked")** | One-click emergency button in **Danger Zone** (`chronobase freeze`). | Immediately snapshots all databases, locks all deletions, and preserves evidence. |
+| 13 | **Encryption at Rest (`CBENC1`)** | Encrypts your backup files using strong `XChaCha20-Poly1305` encryption + optional gzip compression. | Even if someone steals your hard drive or cloud bucket, they cannot read your data. |
+| 14 | **OS Keyring & Split Recovery Key** | Stores your master key in Windows Credential Manager / macOS Keychain / Linux secret-tool, with 2-of-2 split recovery key support. | No plain-text master keys lying around, and you can split emergency recovery across two people. |
+| 15 | **Tamper-Proof Manifests & Bit-Rot Scrubber** | Saves a SHA-256 fingerprint for every backup and checks all files on demand (**Scrub Checksums** / `chronobase scrub`). | Proves your backup files haven't silently corrupted on disk over time. |
+| 16 | **PostgreSQL Formats & Cluster Globals** | Supports Plain SQL, Custom (`-Fc`), and Directory (`-Fd`) formats plus `pg_dumpall --globals-only` and `pg_basebackup`. | Faster parallel backups/restores and automatic verification with `pg_restore --list`. |
+| 17 | **Offsite S3 Storage & Object Lock** | Automatically uploads backups to **AWS S3, Cloudflare R2, Backblaze B2, or MinIO** with optional Object Lock. | Protects against laptop theft, fire, or ransomware (even keys cannot delete locked objects). |
+| 18 | **Failure Alerts & Heartbeat Switch** | Sends instant failure alerts to **Slack, Discord, Telegram, or Webhooks**, plus dead-man's switch pings and quiet hours. | Know immediately if a backup fails—or if your backup machine went silent. |
+| 19 | **Anomaly & Schema Drift Detection** | Warns and pauses pruning if a backup suddenly shrinks by >50%, and detects added/removed tables between runs. | Catches accidental mass deletes or unexpected database changes before old backups are pruned. |
+| 20 | **Automated Restore Drills** | `chronobase drill` restores a backup into a scratch DB, runs your sanity checks, and measures recovery time (RTO). | Proves your backups actually restore cleanly instead of assuming they work. |
+| 21 | **Test Connection, Pooler & TLS Checks** | **Test connection** button checks reachability, warns about PgBouncer/Supavisor poolers, and supports strict TLS CA certs. | Catches wrong passwords or misconfigured poolers before you rely on a schedule. |
+| 22 | **Least-Privilege User Generator** | One-click **Least-privilege SQL** script generator inside the Connection modal. | Creates a safe read-only backup user instead of using your root/admin password. |
+| 23 | **SSH Bastion Tunnels & Read Replicas** | Route dumps through an SSH jump host or a read-replica URL while keeping primary URLs for restores. | Safely back up private cloud databases with zero load on your live primary server. |
+| 24 | **PII Masking for Staging Clones** | Deterministic masking helpers for emails, phones, and sensitive IDs. | Share realistic staging data with developers without leaking real customer info. |
+| 25 | **Masked Credentials Everywhere** | All connection URLs, IPs, endpoints, pairing keys, and tokens are hidden (`••••••`) in tables and forms. | Safe to share screenshots or screen-share without leaking database passwords or server IPs. |
+| 26 | **Per-Run Logs & `chronobase doctor`** | Saves full run logs per backup (**Log** button) and runs full system health checks (`chronobase doctor`). | Quickly diagnose missing tools, low disk space, or permission issues. |
+| 27 | **In-App Releases & One-Click Updater** | Dedicated **Releases** tab + bottom update banner that downloads, verifies SHA-256, and launches the installer cleanly. | Stay on the latest version in one click without hunting through GitHub. |
+| 28 | **Config Export & `.env` Importer** | Export password-free setup JSON (`config export`) or auto-import URLs from `.env` (`config import-env`). | Onboard new projects in seconds and share setups safely with your team. |
+| 29 | **Tamper-Evident Audit Log & Compliance** | Hash-chained `logs/audit.jsonl` (`audit-verify`) and one-click JSON/CSV compliance reports (`chronobase compliance`). | Gives auditors cryptographic proof of backups, encryption, and retention. |
+| 30 | **Headless Web Console, REST API & `/metrics`** | `chronobase --web` serves a lightweight dark status UI, Bearer-token RBAC REST API, and Prometheus `/metrics`. | Monitor and trigger backups on headless Linux/Docker servers with zero Node.js overhead. |
 
 ---
 
