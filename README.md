@@ -22,6 +22,7 @@ No Node.js runtime. No Express server. No webview. Just **Rust + Slint + Tokio**
 ![100% Local](https://img.shields.io/badge/privacy-100%25%20local-10b981)
 
 [**Download**](https://github.com/Subham-Maity/chronobase/releases) ·
+[**Step-by-Step Guide**](GUIDE.md) ·
 [**All Features**](#all-features-and-why-they-matter) ·
 [**Features & Security**](#features-and-security-engine) ·
 [**VPS Pull & Migration**](#vps-pull-bridge-and-db-to-db-migration) ·
