@@ -551,6 +551,18 @@ async fn handle_client(
                 )
                 .await?;
             }
+            DbKind::Mysql | DbKind::Sqlite | DbKind::Redis => {
+                let msg = "VPS Pull Agent currently supports PostgreSQL and MongoDB".to_string();
+                write_encrypted_response_frame(
+                    &mut stream,
+                    &cipher,
+                    DIR_S2C,
+                    &mut s2c_seq,
+                    &EncryptedResponse::Error(msg.clone()),
+                )
+                .await?;
+                return Err(BridgeError::RemoteAgent(msg));
+            }
         }
 
         // Wait for client AckDelete, then delete staging dir immediately and confirm.

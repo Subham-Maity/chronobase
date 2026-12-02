@@ -79,6 +79,21 @@ fn validate_connection_fields(
                 "MongoDB URL must start with mongodb:// or mongodb+srv://".to_string(),
             ));
         }
+        DbKind::Mysql if scheme != "mysql" && scheme != "mariadb" => {
+            return Err(ConnectionError::Validation(
+                "MySQL URL must start with mysql:// or mariadb://".to_string(),
+            ));
+        }
+        DbKind::Sqlite if scheme != "sqlite" && scheme != "file" => {
+            return Err(ConnectionError::Validation(
+                "SQLite URL must start with sqlite:/// or file:///".to_string(),
+            ));
+        }
+        DbKind::Redis if scheme != "redis" && scheme != "rediss" => {
+            return Err(ConnectionError::Validation(
+                "Redis URL must start with redis:// or rediss://".to_string(),
+            ));
+        }
         _ => {}
     }
 
@@ -209,6 +224,66 @@ pub async fn test_connection_url(
             drop(js_file);
             if out.success {
                 Ok("MongoDB connection succeeded".to_string())
+            } else {
+                Err(ConnectionError::Validation(friendly_conn_error(
+                    &out.stderr_tail,
+                )))
+            }
+        }
+        DbKind::Mysql => {
+            let bin = tools.mysql.clone().ok_or_else(|| {
+                ConnectionError::Validation("mysql client not found in PATH".into())
+            })?;
+            let (args, env) = crate::backup::engine::build_mysql_conn_args(url.expose())
+                .map_err(|e| ConnectionError::Validation(e.to_string()))?;
+            let mut full_args = args;
+            full_args.push("-e".into());
+            full_args.push("SELECT 1;".into());
+            let out = runner
+                .run(crate::backup::CommandSpec {
+                    program: bin,
+                    args: full_args,
+                    env,
+                    timeout,
+                })
+                .await
+                .map_err(|e| ConnectionError::Validation(e.to_string()))?;
+            if out.success {
+                Ok("MySQL connection succeeded".to_string())
+            } else {
+                Err(ConnectionError::Validation(friendly_conn_error(
+                    &out.stderr_tail,
+                )))
+            }
+        }
+        DbKind::Sqlite => {
+            let path = crate::backup::engine::sqlite_path_from_url(url.expose())
+                .map_err(|e| ConnectionError::Validation(e.to_string()))?;
+            if path.exists() {
+                Ok(format!("SQLite file reachable: {}", path.display()))
+            } else {
+                Err(ConnectionError::Validation(format!(
+                    "SQLite database file not found: {}",
+                    path.display()
+                )))
+            }
+        }
+        DbKind::Redis => {
+            let bin = tools
+                .redis_cli
+                .clone()
+                .ok_or_else(|| ConnectionError::Validation("redis-cli not found in PATH".into()))?;
+            let out = runner
+                .run(crate::backup::CommandSpec {
+                    program: bin,
+                    args: vec!["-u".into(), url.expose().to_string(), "PING".into()],
+                    env: Vec::new(),
+                    timeout,
+                })
+                .await
+                .map_err(|e| ConnectionError::Validation(e.to_string()))?;
+            if out.success {
+                Ok("Redis PING succeeded".to_string())
             } else {
                 Err(ConnectionError::Validation(friendly_conn_error(
                     &out.stderr_tail,

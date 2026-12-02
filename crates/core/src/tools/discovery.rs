@@ -43,6 +43,16 @@ pub struct ToolStatus {
     pub mongorestore: Option<PathBuf>,
     /// Path to `mongosh` (or legacy `mongo`), if found and runnable.
     pub mongosh: Option<PathBuf>,
+    /// Path to `mysqldump` or `mariadb-dump`, if found.
+    pub mysqldump: Option<PathBuf>,
+    /// Path to `mysql` or `mariadb` client, if found.
+    pub mysql: Option<PathBuf>,
+    /// Path to `sqlite3` CLI, if found.
+    pub sqlite3: Option<PathBuf>,
+    /// Path to `redis-cli` / `valkey-cli`, if found.
+    pub redis_cli: Option<PathBuf>,
+    /// Path to `rclone` CLI for optional NAS/cloud bridge, if found.
+    pub rclone: Option<PathBuf>,
     /// Parsed version strings for discovered tools.
     pub versions: ToolVersions,
 }
@@ -115,12 +125,22 @@ impl ToolDiscovery for DefaultToolDiscovery {
                 (mongodump, mongodump_v),
                 (mongorestore, mongorestore_v),
                 (mongosh, mongosh_v),
+                (mysqldump, _),
+                (mysql, _),
+                (sqlite3, _),
+                (redis_cli, _),
+                (rclone, _),
             ) = tokio::join!(
                 find_tool("pg_dump", &pg_dirs),
                 find_tool("psql", &pg_dirs),
                 find_tool("mongodump", &mongo_dirs),
                 find_tool("mongorestore", &mongo_dirs),
                 find_first_tool(&["mongosh", "mongo"], &mongo_dirs),
+                find_first_tool(&["mysqldump", "mariadb-dump"], &[]),
+                find_first_tool(&["mysql", "mariadb"], &[]),
+                find_tool("sqlite3", &[]),
+                find_first_tool(&["redis-cli", "valkey-cli"], &[]),
+                find_tool("rclone", &[]),
             );
 
             let status = ToolStatus {
@@ -129,6 +149,11 @@ impl ToolDiscovery for DefaultToolDiscovery {
                 mongodump,
                 mongorestore,
                 mongosh,
+                mysqldump,
+                mysql,
+                sqlite3,
+                redis_cli,
+                rclone,
                 versions: ToolVersions {
                     pg_dump: pg_dump_v,
                     psql: psql_v,

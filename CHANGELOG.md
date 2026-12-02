@@ -5,6 +5,18 @@ All notable changes to ChronoBase will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-03
+
+### Added
+- **Multi-Engine Support (MySQL/MariaDB, SQLite, Redis/Valkey):** Added native `mysqldump`/`mariadb-dump` + `mysql` restore, online `sqlite3 .backup` (with safe file-copy fallback), and `redis-cli --rdb` snapshot support alongside PostgreSQL and MongoDB.
+- **Diagnostics & Machine-Readable CLI:** Added `chronobase doctor [--json]` (checks tools, disk space, permissions, key vault), `chronobase backup --conn <id>`, and `--json` output on `chronobase list`.
+- **Portable Config Export & `.env` Import:** Added `chronobase config export` (secret-free JSON) and `chronobase config import-env <file>` to auto-discover database URLs from `.env` files.
+- **Schedule Run Now & Cron Preview:** Added an instant **Run** button per schedule row and `next_runs_preview` helper, plus cloud provider presets (`cloud_provider_presets`).
+
+### Security & UI Fixes
+- **Strict URL & Endpoint Masking:** All connection URLs, VPS endpoints (`host:port`), remote DB URLs, pairing keys, S3 keys, and webhook URLs are now masked (`••••••••••••`) across **Connections**, **VPS & Migrate**, **Restore**, and **Setup** forms/tables.
+- **Formatted Release Notes:** Stripped raw Markdown headings/links/backticks and boilerplate intro lines in the **Releases** tab so every release displays clean bullet points.
+
 ## [0.8.0] - 2026-12-03
 
 ### Added

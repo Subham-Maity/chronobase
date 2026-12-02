@@ -366,8 +366,8 @@ export component SetupPage inherits VerticalLayout {
                         }
                         HorizontalLayout {
                             spacing: Space.s12;
-                            FormField { horizontal-stretch: 1; label: "Access Key ID"; value <=> s3-access-key; mono: true; }
-                            FormField { horizontal-stretch: 1; label: "Secret Access Key (stored in vault)"; value <=> s3-secret-key; mono: true; placeholder: "Leave blank to keep existing"; }
+                            FormField { horizontal-stretch: 1; label: "Access Key ID"; value <=> s3-access-key; mono: true; secret: true; }
+                            FormField { horizontal-stretch: 1; label: "Secret Access Key (stored in vault)"; value <=> s3-secret-key; mono: true; secret: true; placeholder: "Leave blank to keep existing"; }
                         }
                     }
 
@@ -397,17 +397,17 @@ export component SetupPage inherits VerticalLayout {
 
                     HorizontalLayout {
                         spacing: Space.s12;
-                        FormField { horizontal-stretch: 1; label: "Generic Webhook URL"; value <=> alert-webhook-url; mono: true; placeholder: "https://..."; }
-                        FormField { horizontal-stretch: 1; label: "Heartbeat Ping URL"; value <=> alert-heartbeat-url; mono: true; placeholder: "https://hc-ping.com/..."; }
+                        FormField { horizontal-stretch: 1; label: "Generic Webhook URL"; value <=> alert-webhook-url; mono: true; secret: true; placeholder: "https://..."; }
+                        FormField { horizontal-stretch: 1; label: "Heartbeat Ping URL"; value <=> alert-heartbeat-url; mono: true; secret: true; placeholder: "https://hc-ping.com/..."; }
                     }
                     HorizontalLayout {
                         spacing: Space.s12;
-                        FormField { horizontal-stretch: 1; label: "Slack Webhook URL"; value <=> alert-slack-url; mono: true; }
-                        FormField { horizontal-stretch: 1; label: "Discord Webhook URL"; value <=> alert-discord-url; mono: true; }
+                        FormField { horizontal-stretch: 1; label: "Slack Webhook URL"; value <=> alert-slack-url; mono: true; secret: true; }
+                        FormField { horizontal-stretch: 1; label: "Discord Webhook URL"; value <=> alert-discord-url; mono: true; secret: true; }
                     }
                     HorizontalLayout {
                         spacing: Space.s12;
-                        FormField { horizontal-stretch: 1; label: "Telegram Bot Token"; value <=> alert-telegram-token; mono: true; }
+                        FormField { horizontal-stretch: 1; label: "Telegram Bot Token"; value <=> alert-telegram-token; mono: true; secret: true; }
                         FormField { horizontal-stretch: 1; label: "Telegram Chat ID"; value <=> alert-telegram-chat-id; mono: true; }
                     }
 

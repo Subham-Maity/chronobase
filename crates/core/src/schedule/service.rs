@@ -109,6 +109,16 @@ impl ScheduleService for DefaultScheduleService {
     }
 }
 
+/// Returns the next `count` local-time execution timestamps (`YYYY-MM-DD HH:MM:SS`) for a cron expression.
+pub fn next_runs_preview(cron_expr: &str, count: usize) -> Result<Vec<String>, ScheduleError> {
+    let parsed = parse_cron_expr(cron_expr)?;
+    Ok(parsed
+        .upcoming(chrono::Local)
+        .take(count)
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

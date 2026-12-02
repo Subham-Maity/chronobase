@@ -127,6 +127,12 @@ pub async fn pull_remote_dump(
             format!("{group_slug}/{date_folder}/{base_name}"),
             target_dir.join(base_name),
         ),
+        DbKind::Mysql | DbKind::Sqlite | DbKind::Redis => {
+            return Err(BridgeError::Validation(format!(
+                "VPS Pull currently supports PostgreSQL and MongoDB (got {})",
+                db_type.display_name()
+            )));
+        }
     };
 
     let result = tokio::time::timeout(TRANSFER_TIMEOUT, async {

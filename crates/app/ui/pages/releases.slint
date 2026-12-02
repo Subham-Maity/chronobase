@@ -152,7 +152,7 @@ export component ReleasesPage inherits VerticalLayout {
         if rows.length > 0: ListView {
             vertical-stretch: 1;
             for row in rows: Rectangle {
-                height: 118px;
+                height: 156px;
                 border-width: 1px;
                 border-color: row.is-newer ? Palette.signal-dim : Palette.row-divider;
                 background: row.is-current ? Palette.tier-base : transparent;

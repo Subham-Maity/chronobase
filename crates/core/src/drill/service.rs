@@ -144,6 +144,86 @@ pub async fn run_restore_drill(
                     Err(e) => format!("ERR: {e}"),
                 }
             }
+            DbKind::Mysql => {
+                let Some(mysql) = tool_status.mysql.clone() else {
+                    all_ok = false;
+                    outcomes.push(DrillAssertionOutcome {
+                        name: a.name.clone(),
+                        passed: false,
+                        actual: "mysql missing".into(),
+                        expected: a.expected.clone(),
+                    });
+                    continue;
+                };
+                let (mut args, env) =
+                    crate::backup::engine::build_mysql_conn_args(scratch_url.expose())?;
+                args.extend(["-N".into(), "-B".into(), "-e".into(), a.query.clone()]);
+                let out = run_query_stdout(&CommandSpec {
+                    program: mysql,
+                    args,
+                    env,
+                    timeout: Duration::from_secs(30),
+                })
+                .await;
+                match out {
+                    Ok((true, stdout, _)) => stdout.trim().to_string(),
+                    Ok((false, _, stderr)) => format!("ERR: {}", stderr.trim()),
+                    Err(e) => format!("ERR: {e}"),
+                }
+            }
+            DbKind::Sqlite => {
+                let Some(sqlite3) = tool_status.sqlite3.clone() else {
+                    all_ok = false;
+                    outcomes.push(DrillAssertionOutcome {
+                        name: a.name.clone(),
+                        passed: false,
+                        actual: "sqlite3 missing".into(),
+                        expected: a.expected.clone(),
+                    });
+                    continue;
+                };
+                let db_path = crate::backup::engine::sqlite_path_from_url(scratch_url.expose())?;
+                let out = run_query_stdout(&CommandSpec {
+                    program: sqlite3,
+                    args: vec![db_path.to_string_lossy().into_owned(), a.query.clone()],
+                    env: Vec::new(),
+                    timeout: Duration::from_secs(30),
+                })
+                .await;
+                match out {
+                    Ok((true, stdout, _)) => stdout.trim().to_string(),
+                    Ok((false, _, stderr)) => format!("ERR: {}", stderr.trim()),
+                    Err(e) => format!("ERR: {e}"),
+                }
+            }
+            DbKind::Redis => {
+                let Some(redis_cli) = tool_status.redis_cli.clone() else {
+                    all_ok = false;
+                    outcomes.push(DrillAssertionOutcome {
+                        name: a.name.clone(),
+                        passed: false,
+                        actual: "redis-cli missing".into(),
+                        expected: a.expected.clone(),
+                    });
+                    continue;
+                };
+                let out = run_query_stdout(&CommandSpec {
+                    program: redis_cli,
+                    args: vec![
+                        "-u".into(),
+                        scratch_url.expose().to_string(),
+                        a.query.clone(),
+                    ],
+                    env: Vec::new(),
+                    timeout: Duration::from_secs(30),
+                })
+                .await;
+                match out {
+                    Ok((true, stdout, _)) => stdout.trim().to_string(),
+                    Ok((false, _, stderr)) => format!("ERR: {}", stderr.trim()),
+                    Err(e) => format!("ERR: {e}"),
+                }
+            }
         };
         let passed = actual == a.expected.trim();
         if !passed {

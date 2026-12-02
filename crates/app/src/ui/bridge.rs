@@ -44,7 +44,7 @@ pub fn push_vps_peers(weak: &Weak<MainWindow>, peers: Vec<VpsPeer>, connections:
                     id: p.id as i32,
                     name: p.name.into(),
                     group_name: p.group_name.into(),
-                    endpoint: p.endpoint.into(),
+                    endpoint: "••••••••••••".into(),
                     db_type: p.db_type.as_str().into(),
                     fingerprint: fp.into(),
                     target_label: target_label.into(),

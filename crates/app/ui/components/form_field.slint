@@ -9,6 +9,7 @@ export component FormField inherits VerticalLayout {
     in property <string> placeholder: "";
     in property <string> hint: "";
     in property <bool> mono: false;
+    in property <bool> secret: false;
     in property <bool> read-only: false;
     in property <bool> danger: false;
     callback edited(string);
@@ -57,6 +58,7 @@ export component FormField inherits VerticalLayout {
                 selection-background-color: Palette.signal-dim;
                 vertical-alignment: center;
                 read-only: root.read-only;
+                input-type: root.secret ? InputType.password : InputType.text;
                 edited => { root.edited(self.text); }
             }
         }

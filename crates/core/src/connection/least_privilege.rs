@@ -37,6 +37,19 @@ pub fn generate_least_privilege_script(db_type: DbKind, username: &str, database
                ]\n\
              }});"
         ),
+        DbKind::Mysql => format!(
+            "-- Run as MySQL root/admin:\n\
+             CREATE USER '{user}'@'%' IDENTIFIED BY 'CHANGE_ME_STRONG_PASSWORD';\n\
+             GRANT SELECT, LOCK TABLES, SHOW VIEW, TRIGGER ON `{db}`.* TO '{user}'@'%';\n\
+             FLUSH PRIVILEGES;"
+        ),
+        DbKind::Sqlite => {
+            "-- SQLite uses local filesystem permissions (0600 recommended).".to_string()
+        }
+        DbKind::Redis => format!(
+            "# Redis ACL least-privilege backup user (Redis 6+):\n\
+             ACL SETUSER {user} on >CHANGE_ME_STRONG_PASSWORD +ping +bgsave +info"
+        ),
     }
 }
 

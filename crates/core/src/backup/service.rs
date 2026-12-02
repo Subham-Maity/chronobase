@@ -18,9 +18,11 @@ use tokio::sync::Mutex;
 use crate::backup::anomaly::detect_size_anomaly;
 use crate::backup::engine::{
     CommandRunner, CommandSpec, TempSecretFile, build_mongodump_spec, build_mongorestore_spec,
-    build_pg_dump_spec_formatted, build_pg_dumpall_globals_spec, build_pg_restore_partial_spec,
-    build_pg_restore_spec, build_pg_restore_verify_spec, build_psql_restore_spec,
-    build_psql_wipe_spec, is_config_flag_unsupported,
+    build_mysql_conn_args, build_mysqldump_spec, build_pg_dump_spec_formatted,
+    build_pg_dumpall_globals_spec, build_pg_restore_partial_spec, build_pg_restore_spec,
+    build_pg_restore_verify_spec, build_psql_restore_spec, build_psql_wipe_spec,
+    build_redis_rdb_spec, build_sqlite_backup_spec, is_config_flag_unsupported,
+    sqlite_path_from_url,
 };
 use crate::backup::manifest::{
     BackupManifest, compute_path_sha256, manifest_path_for, verify_manifest_if_present,
@@ -526,6 +528,87 @@ impl DefaultBackupService {
                 }
                 (part_dir, base_name.clone(), true, true, None)
             }
+            DbKind::Mysql => {
+                let bin = tool_status
+                    .mysqldump
+                    .ok_or(BackupError::ToolMissing { tool: "mysqldump" })?;
+                let file_name = format!("{base_name}.sql");
+                let part_path = target_dir.join(format!("{file_name}.part"));
+                let spec = build_mysqldump_spec(bin, &effective_url, &part_path, timeout)?;
+                run_log.push("Running mysqldump".into());
+                let out = self.runner.run(spec).await?;
+                if !out.stderr_tail.trim().is_empty() {
+                    run_log.push(format!("mysqldump stderr: {}", out.stderr_tail.trim()));
+                }
+                if !out.success {
+                    cleanup_path(&part_path);
+                    return Err(BackupError::ProcessFailed(non_empty_err(
+                        out.stderr_tail,
+                        "mysqldump failed",
+                    )));
+                }
+                let size = path_size(&part_path);
+                if size == 0 {
+                    cleanup_path(&part_path);
+                    return Err(BackupError::ProcessFailed(
+                        "mysqldump exited 0 but produced an empty file".to_string(),
+                    ));
+                }
+                (part_path, file_name, false, true, None)
+            }
+            DbKind::Sqlite => {
+                let file_name = format!("{base_name}.sqlite");
+                let part_path = target_dir.join(format!("{file_name}.part"));
+                if let Some(bin) = tool_status.sqlite3 {
+                    let spec = build_sqlite_backup_spec(bin, &effective_url, &part_path, timeout)?;
+                    run_log.push("Running sqlite3 .backup".into());
+                    let out = self.runner.run(spec).await?;
+                    if !out.success {
+                        cleanup_path(&part_path);
+                        return Err(BackupError::ProcessFailed(non_empty_err(
+                            out.stderr_tail,
+                            "sqlite3 .backup failed",
+                        )));
+                    }
+                } else {
+                    let src = sqlite_path_from_url(&effective_url)?;
+                    run_log.push("Copying SQLite database file directly".into());
+                    fs::copy(&src, &part_path)?;
+                }
+                let size = path_size(&part_path);
+                if size == 0 {
+                    cleanup_path(&part_path);
+                    return Err(BackupError::ProcessFailed(
+                        "SQLite backup produced an empty 0-byte file".to_string(),
+                    ));
+                }
+                (part_path, file_name, false, true, None)
+            }
+            DbKind::Redis => {
+                let bin = tool_status
+                    .redis_cli
+                    .ok_or(BackupError::ToolMissing { tool: "redis-cli" })?;
+                let file_name = format!("{base_name}.rdb");
+                let part_path = target_dir.join(format!("{file_name}.part"));
+                let spec = build_redis_rdb_spec(bin, &effective_url, &part_path, timeout);
+                run_log.push("Running redis-cli --rdb".into());
+                let out = self.runner.run(spec).await?;
+                if !out.success {
+                    cleanup_path(&part_path);
+                    return Err(BackupError::ProcessFailed(non_empty_err(
+                        out.stderr_tail,
+                        "redis-cli --rdb failed",
+                    )));
+                }
+                let size = path_size(&part_path);
+                if size == 0 {
+                    cleanup_path(&part_path);
+                    return Err(BackupError::ProcessFailed(
+                        "redis-cli --rdb produced an empty file".to_string(),
+                    ));
+                }
+                (part_path, file_name, false, true, None)
+            }
         };
 
         // Optional encryption-at-rest (CBENC1) and/or gzip compression.
@@ -593,6 +676,9 @@ impl DefaultBackupService {
                 PgBackupFormat::Directory => "directory",
             },
             DbKind::Mongodb => "bson",
+            DbKind::Mysql => "mysql_sql",
+            DbKind::Sqlite => "sqlite",
+            DbKind::Redis => "redis_rdb",
         };
         let manifest = BackupManifest {
             version: 1,
@@ -605,6 +691,7 @@ impl DefaultBackupService {
             tool_version: match conn.db_type {
                 DbKind::Postgres => tool_status.versions.pg_dump.clone(),
                 DbKind::Mongodb => tool_status.versions.mongodump.clone(),
+                DbKind::Mysql | DbKind::Sqlite | DbKind::Redis => None,
             },
             globals_file,
             created_at: crate::store::local_timestamp(),
@@ -953,6 +1040,40 @@ impl BackupService for DefaultBackupService {
                         )));
                     }
                 }
+                DbKind::Mysql => {
+                    let bin = tool_status
+                        .mysql
+                        .ok_or(BackupError::ToolMissing { tool: "mysql" })?;
+                    let (mut args, env) = build_mysql_conn_args(target_url.expose())?;
+                    let escaped = restore_path.to_string_lossy().replace('\'', "''");
+                    args.push("-e".to_string());
+                    args.push(format!("source {escaped}"));
+                    let out = self
+                        .runner
+                        .run(CommandSpec {
+                            program: bin,
+                            args,
+                            env,
+                            timeout: BACKUP_TIMEOUT,
+                        })
+                        .await?;
+                    if !out.success {
+                        return Err(BackupError::ProcessFailed(non_empty_err(
+                            out.stderr_tail,
+                            "mysql restore failed",
+                        )));
+                    }
+                }
+                DbKind::Sqlite => {
+                    let dest = sqlite_path_from_url(target_url.expose())?;
+                    fs::copy(&restore_path, &dest)?;
+                }
+                DbKind::Redis => {
+                    return Err(BackupError::Validation(
+                        "Redis RDB restore requires placing the .rdb file on the Redis server data directory"
+                            .to_string(),
+                    ));
+                }
             }
 
             tracing::info!(backup_id, is_same_db, "restore completed");
@@ -1022,6 +1143,12 @@ impl BackupService for DefaultBackupService {
                             "mongosh wipe failed",
                         )));
                     }
+                }
+                DbKind::Mysql | DbKind::Sqlite | DbKind::Redis => {
+                    return Err(BackupError::Validation(format!(
+                        "Database wipe is not supported for {} connections",
+                        conn.db_type.display_name()
+                    )));
                 }
             }
 

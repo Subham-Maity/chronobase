@@ -38,6 +38,12 @@ pub enum DbKind {
     Postgres,
     /// MongoDB database (`mongodump` / `mongorestore` / `mongosh`).
     Mongodb,
+    /// MySQL / MariaDB database (`mysqldump` / `mysql`).
+    Mysql,
+    /// SQLite / libSQL database (`sqlite3` `.backup`).
+    Sqlite,
+    /// Redis / Valkey database (`redis-cli --rdb`).
+    Redis,
 }
 
 impl DbKind {
@@ -46,14 +52,20 @@ impl DbKind {
         match self {
             Self::Postgres => "PostgreSQL",
             Self::Mongodb => "MongoDB",
+            Self::Mysql => "MySQL",
+            Self::Sqlite => "SQLite",
+            Self::Redis => "Redis",
         }
     }
 
-    /// Returns the short lowercase identifier (`"postgres"` or `"mongodb"`).
+    /// Returns the short lowercase identifier (`"postgres"`, `"mongodb"`, `"mysql"`, `"sqlite"`, `"redis"`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Postgres => "postgres",
             Self::Mongodb => "mongodb",
+            Self::Mysql => "mysql",
+            Self::Sqlite => "sqlite",
+            Self::Redis => "redis",
         }
     }
 }

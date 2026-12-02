@@ -236,13 +236,17 @@ chronobase [OPTIONS] [COMMAND]
 COMMANDS:
   backup --all             Run backups for all connections (exit 0 if all succeed, 1 on any failure)
   backup --group <name>    Run backups for a specific group
+  backup --conn <id>       Run backup for a single connection ID
   cleanup [--dry-run]      Run backup retention cleanup (or preview without deleting)
+  doctor [--json]          Check DB tools, disk space, permissions, and key vault
+  config export            Export secret-free connections, schedules, and retention JSON
+  config import-env <file> Import database URLs from a .env file
   scrub                    Verify SHA-256 manifests across all stored snapshots
   pin / unpin <id>         Set or clear legal-hold pin on a snapshot
   freeze                   Activate Forensic Freeze mode and pin evidence snapshots
   drill <id> <url>         Restore snapshot into a scratch DB and measure RTO
   service <action>         Manage native headless OS service (install|uninstall|status)
-  list                     List connections (masked URLs), schedules, and recent backups
+  list [--json]            List connections (masked URLs), schedules, and recent backups
   agent-init               Generate 256-bit VPS pairing key and chronobase-agent.json (0600)
   pull <vps-name-or-id>    Pull a verified encrypted snapshot from a configured VPS peer
 

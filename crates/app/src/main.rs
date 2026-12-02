@@ -42,10 +42,18 @@ enum CliAction {
     },
     BackupAll,
     BackupGroup(String),
+    BackupConn(u64),
     Cleanup {
         dry_run: bool,
     },
     Scrub,
+    Doctor {
+        json: bool,
+    },
+    ConfigExport,
+    ConfigImportEnv {
+        path: PathBuf,
+    },
     Pin {
         backup_id: u64,
         pinned: bool,
@@ -58,7 +66,9 @@ enum CliAction {
     Service {
         subcommand: String,
     },
-    List,
+    List {
+        json: bool,
+    },
     Help,
     Version,
 }
@@ -81,7 +91,9 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut allow_any_url = false;
     let mut backup_all = false;
     let mut backup_group: Option<String> = None;
+    let mut backup_conn: Option<u64> = None;
     let mut dry_run = false;
+    let mut json_out = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -100,6 +112,16 @@ fn parse_args() -> Result<CliArgs, String> {
             "--headless" => headless = true,
             "--tray" | "--minimized" => start_in_tray = true,
             "--dry-run" => dry_run = true,
+            "--json" => json_out = true,
+            "--conn" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--conn requires a connection ID".to_string())?;
+                let id: u64 = val
+                    .parse()
+                    .map_err(|_| "--conn requires a numeric connection ID".to_string())?;
+                backup_conn = Some(id);
+            }
             "--agent" => agent = true,
             "--bind" => {
                 let val = args
@@ -151,7 +173,25 @@ fn parse_args() -> Result<CliArgs, String> {
         CliAction::Headless
     } else if let Some(cmd) = positional.first() {
         match cmd.as_str() {
-            "list" => CliAction::List,
+            "list" => CliAction::List { json: json_out },
+            "doctor" => CliAction::Doctor { json: json_out },
+            "config" => {
+                let sub = positional.get(1).map(String::as_str).ok_or_else(|| {
+                    "Usage: chronobase config <export | import-env <path>>".to_string()
+                })?;
+                match sub {
+                    "export" => CliAction::ConfigExport,
+                    "import-env" => {
+                        let p = positional.get(2).ok_or_else(|| {
+                            "Usage: chronobase config import-env <path>".to_string()
+                        })?;
+                        CliAction::ConfigImportEnv {
+                            path: PathBuf::from(p),
+                        }
+                    }
+                    _ => return Err(format!("Unknown config subcommand: {sub}")),
+                }
+            }
             "agent-init" => CliAction::AgentInit { bind, allow_urls },
             "pull" => {
                 let target = positional
@@ -165,8 +205,12 @@ fn parse_args() -> Result<CliArgs, String> {
                     CliAction::BackupAll
                 } else if let Some(group) = backup_group {
                     CliAction::BackupGroup(group)
+                } else if let Some(cid) = backup_conn {
+                    CliAction::BackupConn(cid)
                 } else {
-                    return Err("Usage: chronobase backup --all | --group <name>".to_string());
+                    return Err(
+                        "Usage: chronobase backup --all | --group <name> | --conn <id>".to_string(),
+                    );
                 }
             }
             "cleanup" => CliAction::Cleanup { dry_run },
@@ -256,13 +300,17 @@ fn print_help() {
          COMMANDS:\n  \
            backup --all             Run backups for all connections\n  \
            backup --group <name>    Run backups for a specific group\n  \
+           backup --conn <id>       Run backup for a single connection ID\n  \
            cleanup [--dry-run]      Run backup retention cleanup (or preview with --dry-run)\n  \
+           doctor [--json]          Check DB tools, disk space, permissions, and key vault\n  \
+           config export            Export secret-free connections, schedules, and retention JSON\n  \
+           config import-env <file> Import database URLs from a .env file\n  \
            scrub                    Verify SHA-256 manifests across all stored snapshots\n  \
            pin / unpin <id>         Set or clear legal-hold pin on a snapshot\n  \
            freeze                   Activate Forensic Freeze mode and pin evidence snapshots\n  \
            drill <id> <url>         Restore snapshot into a scratch DB and measure RTO\n  \
            service <action>         Manage native headless OS service (install|uninstall|status)\n  \
-           list                     List connections, schedules, and recent backups\n  \
+           list [--json]            List connections, schedules, and recent backups\n  \
            agent-init               Generate VPS pairing key and chronobase-agent.json (0600)\n  \
            pull <vps-name-or-id>    Pull a verified encrypted backup from a configured VPS peer\n\n\
          OPTIONS:\n  \
@@ -280,7 +328,7 @@ fn print_help() {
     );
 }
 
-fn run_cli_list(state: &AppState) -> ExitCode {
+fn run_cli_list(state: &AppState, json_out: bool) -> ExitCode {
     let conns = match state.connection_service.list_filtered(None, None) {
         Ok(c) => c,
         Err(e) => {
@@ -302,6 +350,25 @@ fn run_cli_list(state: &AppState) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    if json_out {
+        let payload = serde_json::json!({
+            "connections": conns.iter().map(|c| serde_json::json!({
+                "id": c.id,
+                "name": c.name,
+                "group": c.group_name,
+                "type": c.db_type.as_str(),
+                "url": c.url.masked(),
+            })).collect::<Vec<_>>(),
+            "schedules": scheds,
+            "backups": backups,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+        );
+        return ExitCode::SUCCESS;
+    }
 
     println!("Connections ({}):", conns.len());
     for c in &conns {
@@ -767,12 +834,16 @@ fn main() -> ExitCode {
     };
 
     match parsed.action {
-        CliAction::List => run_cli_list(&state),
+        CliAction::List { json } => run_cli_list(&state, json),
         CliAction::PullVps { target } => run_cli_pull(state, &target),
         CliAction::BackupAll => run_cli_backup(state, ALL_GROUPS),
         CliAction::BackupGroup(group) => run_cli_backup(state, &group),
+        CliAction::BackupConn(cid) => run_cli_backup_conn(state, cid),
         CliAction::Cleanup { dry_run } => run_cli_cleanup(state, dry_run),
         CliAction::Scrub => run_cli_scrub(&state),
+        CliAction::Doctor { json } => run_cli_doctor(state, json),
+        CliAction::ConfigExport => run_cli_config_export(&state),
+        CliAction::ConfigImportEnv { path } => run_cli_config_import_env(&state, &path),
         CliAction::Pin { backup_id, pinned } => run_cli_pin(&state, backup_id, pinned),
         CliAction::Freeze => run_cli_freeze(state),
         CliAction::Drill {
@@ -811,6 +882,145 @@ fn run_cli_scrub(state: &AppState) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn run_cli_backup_conn(state: Arc<AppState>, conn_id: u64) -> ExitCode {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Runtime error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match rt.block_on(state.backup_service.backup_connection(conn_id)) {
+        Ok(r) if r.entry.status == BackupStatus::Success => {
+            println!(
+                "Backup succeeded: {} -> {} ({})",
+                r.connection_name,
+                r.entry.file_path,
+                ui::fmt_size(r.entry.file_size)
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(r) => {
+            eprintln!(
+                "Backup failed for {}: {}",
+                r.connection_name,
+                r.entry.error_msg.unwrap_or_else(|| "unknown error".into())
+            );
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("Backup error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_cli_doctor(state: Arc<AppState>, json_out: bool) -> ExitCode {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Runtime error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let tools = rt.block_on(state.tool_discovery.status());
+    let report = chronobase_core::system::run_doctor(&state.store, &tools);
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        println!(
+            "ChronoBase Doctor ({}):",
+            if report.healthy {
+                "HEALTHY"
+            } else {
+                "ISSUES FOUND"
+            }
+        );
+        for c in &report.checks {
+            println!(
+                "  [{}] {}: {}",
+                if c.ok { "OK" } else { "FAIL" },
+                c.name,
+                c.detail
+            );
+        }
+    }
+    if report.healthy {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn run_cli_config_export(state: &AppState) -> ExitCode {
+    match chronobase_core::system::export_sanitized_config(&state.store) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Config export failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_cli_config_import_env(state: &AppState, path: &std::path::Path) -> ExitCode {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Failed to read {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let found = chronobase_core::system::parse_env_database_urls(&raw);
+    if found.is_empty() {
+        println!("No database URLs found in {}", path.display());
+        return ExitCode::SUCCESS;
+    }
+    let mut imported = 0usize;
+    for db in found {
+        let res =
+            state
+                .connection_service
+                .create(chronobase_core::connection::CreateConnectionInput {
+                    name: db.var_name.clone(),
+                    group_name: "Imported".into(),
+                    db_type: db.db_type,
+                    url: chronobase_core::secret::Secret::new(db.url),
+                    notes: format!("Imported from {}", path.display()),
+                    retention: None,
+                    backup_timeout_secs: None,
+                    pg_format: Default::default(),
+                    pg_jobs: None,
+                    include_globals: false,
+                });
+        match res {
+            Ok(c) => {
+                println!(
+                    "Imported [{}] {} ({})",
+                    c.id,
+                    c.name,
+                    c.db_type.display_name()
+                );
+                imported += 1;
+            }
+            Err(e) => eprintln!("Skipped {}: {e}", db.var_name),
+        }
+    }
+    println!("Imported {imported} connection(s).");
+    ExitCode::SUCCESS
 }
 
 fn run_cli_pin(state: &AppState, backup_id: u64, pinned: bool) -> ExitCode {

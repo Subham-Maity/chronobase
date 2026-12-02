@@ -497,6 +497,110 @@ pub fn is_config_flag_unsupported(stderr: &str) -> bool {
         || lower.contains("unrecognized option")
 }
 
+/// `(cli_args, env_vars)` pair returned by [`build_mysql_conn_args`].
+pub type MysqlConnParts = (Vec<String>, Vec<(String, String)>);
+
+/// Parses a `mysql://` or `mariadb://` URL into CLI flags and `MYSQL_PWD` env (never putting password in argv).
+pub fn build_mysql_conn_args(raw_url: &str) -> Result<MysqlConnParts, BackupError> {
+    let parsed = url::Url::parse(raw_url.trim())
+        .map_err(|_| BackupError::Validation("Invalid MySQL URL".into()))?;
+    let mut args = Vec::new();
+    if let Some(host) = parsed.host_str() {
+        args.push("-h".to_string());
+        args.push(host.to_string());
+    }
+    if let Some(port) = parsed.port() {
+        args.push("-P".to_string());
+        args.push(port.to_string());
+    }
+    if !parsed.username().is_empty() {
+        args.push("-u".to_string());
+        args.push(parsed.username().to_string());
+    }
+    let db = parsed.path().trim_start_matches('/');
+    if !db.is_empty() {
+        args.push(db.to_string());
+    }
+    let mut env = Vec::new();
+    if let Some(pw) = parsed.password() {
+        env.push(("MYSQL_PWD".to_string(), pw.to_string()));
+    }
+    Ok((args, env))
+}
+
+/// Builds a `mysqldump --single-transaction` [`CommandSpec`].
+pub fn build_mysqldump_spec(
+    mysqldump_bin: PathBuf,
+    raw_url: &str,
+    output_file: &Path,
+    timeout: Duration,
+) -> Result<CommandSpec, BackupError> {
+    let (mut conn_args, env) = build_mysql_conn_args(raw_url)?;
+    let mut args = vec![
+        "--single-transaction".to_string(),
+        "--routines".to_string(),
+        "--triggers".to_string(),
+        "--result-file".to_string(),
+        output_file.to_string_lossy().into_owned(),
+    ];
+    args.append(&mut conn_args);
+    Ok(CommandSpec {
+        program: mysqldump_bin,
+        args,
+        env,
+        timeout,
+    })
+}
+
+/// Extracts the filesystem path from a `sqlite:///path` or `file:///path` URL.
+pub fn sqlite_path_from_url(raw_url: &str) -> Result<PathBuf, BackupError> {
+    let parsed = url::Url::parse(raw_url.trim())
+        .map_err(|_| BackupError::Validation("Invalid SQLite URL".into()))?;
+    parsed
+        .to_file_path()
+        .map_err(|_| BackupError::Validation("SQLite URL must point to a local file path".into()))
+}
+
+/// Builds an online `sqlite3 <db> ".backup <out>"` [`CommandSpec`].
+pub fn build_sqlite_backup_spec(
+    sqlite3_bin: PathBuf,
+    raw_url: &str,
+    output_file: &Path,
+    timeout: Duration,
+) -> Result<CommandSpec, BackupError> {
+    let db_path = sqlite_path_from_url(raw_url)?;
+    let out_escaped = output_file.to_string_lossy().replace('\'', "''");
+    Ok(CommandSpec {
+        program: sqlite3_bin,
+        args: vec![
+            db_path.to_string_lossy().into_owned(),
+            format!(".backup '{out_escaped}'"),
+        ],
+        env: Vec::new(),
+        timeout,
+    })
+}
+
+/// Builds a `redis-cli -u <url> --rdb <out>` [`CommandSpec`].
+pub fn build_redis_rdb_spec(
+    redis_cli_bin: PathBuf,
+    raw_url: &str,
+    output_file: &Path,
+    timeout: Duration,
+) -> CommandSpec {
+    CommandSpec {
+        program: redis_cli_bin,
+        args: vec![
+            "-u".to_string(),
+            raw_url.trim().to_string(),
+            "--rdb".to_string(),
+            output_file.to_string_lossy().into_owned(),
+        ],
+        env: Vec::new(),
+        timeout,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

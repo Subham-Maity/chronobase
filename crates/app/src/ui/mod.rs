@@ -466,11 +466,7 @@ fn wire_callbacks(
                   ret_max_age,
                   pg_format,
                   include_globals| {
-                let kind = if db_type == "mongodb" {
-                    DbKind::Mongodb
-                } else {
-                    DbKind::Postgres
-                };
+                let kind = parse_db_kind(&db_type);
                 let parsed_fmt = match pg_format.as_str() {
                     "custom" => PgBackupFormat::Custom,
                     "directory" => PgBackupFormat::Directory,
@@ -541,11 +537,7 @@ fn wire_callbacks(
         let rt = Rc::clone(rt);
         let weak = window.as_weak();
         window.on_test_connection(move |db_type, url| {
-            let kind = if db_type == "mongodb" {
-                DbKind::Mongodb
-            } else {
-                DbKind::Postgres
-            };
+            let kind = parse_db_kind(&db_type);
             if let Some(w) = weak.upgrade() {
                 w.set_conn_test_busy(true);
                 w.set_conn_test_result("".into());
@@ -559,11 +551,7 @@ fn wire_callbacks(
     {
         let weak = window.as_weak();
         window.on_show_least_privilege(move |db_type, _url| {
-            let kind = if db_type == "mongodb" {
-                DbKind::Mongodb
-            } else {
-                DbKind::Postgres
-            };
+            let kind = parse_db_kind(&db_type);
             let script = generate_least_privilege_script(kind, "chronobase_backup", "mydb");
             if let Some(w) = weak.upgrade() {
                 w.set_lp_script_text(script.into());
@@ -757,7 +745,7 @@ fn wire_callbacks(
                 w.set_restore_info_date(entry.created_at.into());
                 w.set_restore_has_original(orig.is_some());
                 w.set_restore_same_url_masked(
-                    orig.map(|c| c.url.masked())
+                    orig.map(|_| "••••••••••••••••••••".to_string())
                         .unwrap_or_else(|| {
                             "(original connection not found — use Different Database)".to_string()
                         })
@@ -2499,11 +2487,24 @@ fn state_opt_timeout(st: &Arc<AppState>, id: u64) -> Option<u64> {
         .and_then(|c| c.backup_timeout_secs)
 }
 
+fn parse_db_kind(s: &str) -> DbKind {
+    match s {
+        "mongodb" => DbKind::Mongodb,
+        "mysql" => DbKind::Mysql,
+        "sqlite" => DbKind::Sqlite,
+        "redis" => DbKind::Redis,
+        _ => DbKind::Postgres,
+    }
+}
+
 fn next_type_option(current: Option<DbKind>) -> Option<DbKind> {
     match current {
         None => Some(DbKind::Postgres),
         Some(DbKind::Postgres) => Some(DbKind::Mongodb),
-        Some(DbKind::Mongodb) => None,
+        Some(DbKind::Mongodb) => Some(DbKind::Mysql),
+        Some(DbKind::Mysql) => Some(DbKind::Sqlite),
+        Some(DbKind::Sqlite) => Some(DbKind::Redis),
+        Some(DbKind::Redis) => None,
     }
 }
 

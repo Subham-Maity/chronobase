@@ -35,14 +35,7 @@ pub fn push_releases(weak: &Weak<MainWindow>, res: UpdateCheckResult, show_botto
                     Some(a) => (true, a.name, fmt_size(a.size)),
                     None => (false, String::new(), String::new()),
                 };
-                let compact_notes = r
-                    .body
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .join(" · ");
+                let compact_notes = format_release_notes(&r.body);
                 ReleaseRow {
                     tag_name: r.tag_name.into(),
                     version: r.version.into(),
@@ -59,4 +52,74 @@ pub fn push_releases(weak: &Weak<MainWindow>, res: UpdateCheckResult, show_botto
             .collect();
         win.set_release_rows(Rc::new(VecModel::from(rows)).into());
     });
+}
+
+fn format_release_notes(raw: &str) -> String {
+    let mut items = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == "---" {
+            continue;
+        }
+        // Skip markdown headings and repeated boilerplate intro lines.
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        let plain = strip_markdown_inline(trimmed);
+        let lower = plain.to_ascii_lowercase();
+        if lower.starts_with("chronobase is the native rust rewrite")
+            || lower == "added"
+            || lower == "changed"
+            || lower == "fixed"
+            || lower.starts_with("security & reliability fixes")
+        {
+            continue;
+        }
+        let body = plain
+            .strip_prefix("- ")
+            .or_else(|| plain.strip_prefix("* "))
+            .unwrap_or(&plain)
+            .trim();
+        if !body.is_empty() {
+            items.push(format!("• {body}"));
+            if items.len() >= 4 {
+                break;
+            }
+        }
+    }
+    items.join("\n")
+}
+
+fn strip_markdown_inline(input: &str) -> String {
+    // Convert [label](url) -> label, and remove ** and ` markers.
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '['
+            && let Some(close_bracket) = chars[i + 1..].iter().position(|&c| c == ']')
+        {
+            let label_end = i + 1 + close_bracket;
+            if chars.get(label_end + 1) == Some(&'(')
+                && let Some(close_paren) = chars[label_end + 2..].iter().position(|&c| c == ')')
+            {
+                for &ch in &chars[i + 1..label_end] {
+                    out.push(ch);
+                }
+                i = label_end + 2 + close_paren + 1;
+                continue;
+            }
+        }
+        if chars[i] == '*' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            continue;
+        }
+        if chars[i] == '`' {
+            i += 1;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }

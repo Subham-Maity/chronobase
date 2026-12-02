@@ -87,6 +87,7 @@ export component SchedulesPage inherits VerticalLayout {
     callback open-retention-guide();
     callback add-schedule();
     callback toggle-schedule(int);
+    callback run-schedule-now(string);
     callback delete-schedule(int);
     callback save-retention(bool, string, string, string, string, string);
     callback preview-retention(bool, string, string, string, string, string);
@@ -266,8 +267,18 @@ export component SchedulesPage inherits VerticalLayout {
                         }
 
                         HorizontalLayout {
-                            width: 40px;
+                            width: 108px;
+                            spacing: 6px;
                             alignment: end;
+                            VerticalLayout {
+                                alignment: center;
+                                GhostButton {
+                                    text: "Run";
+                                    small: true;
+                                    a11y-label: "Run schedule " + row.name + " now";
+                                    clicked => { root.run-schedule-now(row.group-name); }
+                                }
+                            }
                             VerticalLayout {
                                 alignment: center;
                                 DangerButton {

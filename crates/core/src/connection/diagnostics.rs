@@ -48,6 +48,19 @@ pub fn inspect_connection_url(db_type: DbKind, url: &str) -> ConnectionDiagnosti
                 diag.strict_tls = true;
             }
         }
+        DbKind::Mysql => {
+            if lower.contains("ssl-mode=verify_identity") || lower.contains("sslmode=verify-full") {
+                diag.strict_tls = true;
+            }
+        }
+        DbKind::Sqlite => {
+            diag.strict_tls = true;
+        }
+        DbKind::Redis => {
+            if lower.starts_with("rediss://") {
+                diag.strict_tls = true;
+            }
+        }
     }
 
     diag

@@ -15,6 +15,7 @@ renderer-software = ["slint/renderer-software"]
 chronobase-core = { path = "../core" }
 slint.workspace = true
 tokio.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 chrono.workspace = true
