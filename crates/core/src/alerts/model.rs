@@ -32,6 +32,12 @@ pub struct AlertConfig {
     /// Dead-man's switch heartbeat URL (e.g., Healthchecks.io / Cronitor) pinged on success.
     #[serde(default)]
     pub heartbeat_url: Option<String>,
+    /// Optional quiet-hours start hour (0-23 local time) to suppress non-critical alerts.
+    #[serde(default)]
+    pub quiet_hours_start: Option<u8>,
+    /// Optional quiet-hours end hour (0-23 local time).
+    #[serde(default)]
+    pub quiet_hours_end: Option<u8>,
 }
 
 fn default_true() -> bool {

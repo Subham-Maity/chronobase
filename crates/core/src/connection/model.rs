@@ -116,6 +116,12 @@ pub struct Connection {
     /// Optional SSH bastion tunnel configuration for private databases.
     #[serde(default)]
     pub ssh_tunnel: Option<SshTunnelConfig>,
+    /// Team workspace environment tag (e.g., `"prod"`, `"staging"`, `"dev"`).
+    #[serde(default)]
+    pub environment: Option<String>,
+    /// Data residency guardrail region (e.g., `"EU"`, `"IN-FINANCE"`, `"US"`).
+    #[serde(default)]
+    pub residency_region: Option<String>,
 }
 
 /// Input payload for creating a new connection.

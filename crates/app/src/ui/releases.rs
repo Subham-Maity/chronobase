@@ -58,11 +58,12 @@ fn format_release_notes(raw: &str) -> String {
     let mut items = Vec::new();
     for line in raw.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed == "---" {
-            continue;
-        }
-        // Skip markdown headings and repeated boilerplate intro lines.
-        if trimmed.starts_with('#') {
+        if trimmed.is_empty()
+            || trimmed == "---"
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('|')
+            || trimmed.starts_with('<')
+        {
             continue;
         }
         let plain = strip_markdown_inline(trimmed);

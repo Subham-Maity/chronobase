@@ -1,6 +1,6 @@
 // Releases & In-App Auto-Updater page
 
-import { ListView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Palette, Type, Space } from "../theme.slint";
 import { Icons, Icon } from "../icons.slint";
 import { PrimaryButton, GhostButton } from "../components/buttons.slint";
@@ -149,92 +149,95 @@ export component ReleasesPage inherits VerticalLayout {
             }
         }
 
-        if rows.length > 0: ListView {
+        if rows.length > 0: ScrollView {
             vertical-stretch: 1;
-            for row in rows: Rectangle {
-                height: 156px;
-                border-width: 1px;
-                border-color: row.is-newer ? Palette.signal-dim : Palette.row-divider;
-                background: row.is-current ? Palette.tier-base : transparent;
+            VerticalLayout {
+                alignment: start;
+                for row in rows: Rectangle {
+                    height: row-content.preferred-height;
+                    clip: true;
+                    border-width: 1px;
+                    border-color: row.is-newer ? Palette.signal-dim : Palette.row-divider;
+                    background: row.is-current ? Palette.tier-base : transparent;
 
-                HorizontalLayout {
-                    padding: Space.s16;
-                    spacing: Space.s16;
+                    row-content := HorizontalLayout {
+                        width: parent.width;
+                        padding: Space.s16;
+                        spacing: Space.s16;
 
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        spacing: 6px;
-                        alignment: center;
-
-                        HorizontalLayout {
-                            spacing: Space.s8;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 6px;
                             alignment: start;
 
+                            HorizontalLayout {
+                                spacing: Space.s8;
+                                alignment: start;
+
+                                Text {
+                                    text: row.tag-name;
+                                    font-family: Palette.font-mono;
+                                    font-size: Type.section;
+                                    font-weight: 700;
+                                    color: Palette.ink-1;
+                                    vertical-alignment: center;
+                                }
+
+                                if row.is-current: Badge {
+                                    text: "Installed";
+                                    variant: "ok";
+                                }
+                                if row.is-newer: Badge {
+                                    text: "Newer";
+                                    variant: "postgres";
+                                }
+                                if !row.published-at.is-empty: Text {
+                                    text: row.published-at;
+                                    font-family: Palette.font-mono;
+                                    font-size: Type.min-label;
+                                    color: Palette.ink-3;
+                                    vertical-alignment: center;
+                                }
+                                if row.has-package: Text {
+                                    text: row.asset-name + " · " + row.asset-size;
+                                    font-family: Palette.font-mono;
+                                    font-size: Type.min-label;
+                                    color: Palette.ink-3;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+
                             Text {
-                                text: row.tag-name;
-                                font-family: Palette.font-mono;
-                                font-size: Type.section;
-                                font-weight: 700;
-                                color: Palette.ink-1;
-                                vertical-alignment: center;
+                                text: row.notes == "" ? row.title : row.notes;
+                                font-family: Palette.font-ui;
+                                font-size: Type.secondary;
+                                color: Palette.ink-2;
+                                wrap: word-wrap;
                             }
+                        }
 
-                            if row.is-current: Badge {
-                                text: "Installed";
-                                variant: "ok";
+                        VerticalLayout {
+                            alignment: center;
+                            width: 170px;
+                            horizontal-stretch: 0;
+
+                            if row.has-package: PrimaryButton {
+                                text: (install-busy && installing-tag == row.tag-name)
+                                    ? "Installing..."
+                                    : (row.is-current ? "Reinstall" : "Download & Install");
+                                icon-path: Icons.download;
+                                enabled: !install-busy;
+                                clicked => { root.install-release(row.tag-name); }
                             }
-                            if row.is-newer: Badge {
-                                text: "Newer";
-                                variant: "postgres";
-                            }
-                            if !row.published-at.is-empty: Text {
-                                text: row.published-at;
-                                font-family: Palette.font-mono;
+                            if !row.has-package: Text {
+                                text: "No installer for this OS";
+                                font-family: Palette.font-ui;
                                 font-size: Type.min-label;
                                 color: Palette.ink-3;
-                                vertical-alignment: center;
+                                horizontal-alignment: right;
                             }
-                            if row.has-package: Text {
-                                text: row.asset-name + " · " + row.asset-size;
-                                font-family: Palette.font-mono;
-                                font-size: Type.min-label;
-                                color: Palette.ink-3;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-
-                        Text {
-                            text: row.notes == "" ? row.title : row.notes;
-                            font-family: Palette.font-ui;
-                            font-size: Type.secondary;
-                            color: Palette.ink-2;
-                            wrap: word-wrap;
-                            overflow: elide;
-                            max-height: 52px;
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        width: 170px;
-                        horizontal-stretch: 0;
-
-                        if row.has-package: PrimaryButton {
-                            text: (install-busy && installing-tag == row.tag-name)
-                                ? "Installing..."
-                                : (row.is-current ? "Reinstall" : "Download & Install");
-                            icon-path: Icons.download;
-                            enabled: !install-busy;
-                            clicked => { root.install-release(row.tag-name); }
-                        }
-                        if !row.has-package: Text {
-                            text: "No installer for this OS";
-                            font-family: Palette.font-ui;
-                            font-size: Type.min-label;
-                            color: Palette.ink-3;
-                            horizontal-alignment: right;
                         }
                     }
                 }

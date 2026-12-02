@@ -50,6 +50,16 @@ enum CliAction {
     Doctor {
         json: bool,
     },
+    AuditVerify {
+        json: bool,
+    },
+    Compliance {
+        csv: bool,
+    },
+    Web {
+        bind: Option<String>,
+        token: Option<String>,
+    },
     ConfigExport,
     ConfigImportEnv {
         path: PathBuf,
@@ -85,7 +95,10 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut headless = false;
     let mut start_in_tray = false;
     let mut agent = false;
+    let mut web = false;
     let mut bind: Option<String> = None;
+    let mut token: Option<String> = None;
+    let mut format_csv = false;
     let mut allow_ips: Vec<String> = Vec::new();
     let mut allow_urls: Vec<String> = Vec::new();
     let mut allow_any_url = false;
@@ -123,6 +136,19 @@ fn parse_args() -> Result<CliArgs, String> {
                 backup_conn = Some(id);
             }
             "--agent" => agent = true,
+            "--web" => web = true,
+            "--token" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--token requires a Bearer token string".to_string())?;
+                token = Some(val);
+            }
+            "--format" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--format requires json or csv".to_string())?;
+                format_csv = val.eq_ignore_ascii_case("csv");
+            }
             "--bind" => {
                 let val = args
                     .next()
@@ -162,7 +188,9 @@ fn parse_args() -> Result<CliArgs, String> {
         }
     }
 
-    let action = if agent {
+    let action = if web {
+        CliAction::Web { bind, token }
+    } else if agent {
         CliAction::Agent {
             bind,
             allow_ips,
@@ -175,6 +203,8 @@ fn parse_args() -> Result<CliArgs, String> {
         match cmd.as_str() {
             "list" => CliAction::List { json: json_out },
             "doctor" => CliAction::Doctor { json: json_out },
+            "audit-verify" => CliAction::AuditVerify { json: json_out },
+            "compliance" => CliAction::Compliance { csv: format_csv },
             "config" => {
                 let sub = positional.get(1).map(String::as_str).ok_or_else(|| {
                     "Usage: chronobase config <export | import-env <path>>".to_string()
@@ -303,6 +333,8 @@ fn print_help() {
            backup --conn <id>       Run backup for a single connection ID\n  \
            cleanup [--dry-run]      Run backup retention cleanup (or preview with --dry-run)\n  \
            doctor [--json]          Check DB tools, disk space, permissions, and key vault\n  \
+           audit-verify [--json]    Verify tamper-evident hash chain in logs/audit.jsonl\n  \
+           compliance [--format csv] Export SOC 2 / ISO compliance report (json or csv)\n  \
            config export            Export secret-free connections, schedules, and retention JSON\n  \
            config import-env <file> Import database URLs from a .env file\n  \
            scrub                    Verify SHA-256 manifests across all stored snapshots\n  \
@@ -315,6 +347,8 @@ fn print_help() {
            pull <vps-name-or-id>    Pull a verified encrypted backup from a configured VPS peer\n\n\
          OPTIONS:\n  \
            --headless               Run background scheduler without GUI\n  \
+           --web                    Run embedded headless web UI, REST API, and Prometheus /metrics\n  \
+           --token <secret>         Require Bearer token for --web /api/* endpoints\n  \
            --tray                   Start GUI minimized to system tray\n  \
            --agent                  Run the secure VPS Pull Agent TCP server\n  \
            --bind <host:port>       Override VPS agent listen address (default: {DEFAULT_AGENT_BIND})\n  \
@@ -842,6 +876,9 @@ fn main() -> ExitCode {
         CliAction::Cleanup { dry_run } => run_cli_cleanup(state, dry_run),
         CliAction::Scrub => run_cli_scrub(&state),
         CliAction::Doctor { json } => run_cli_doctor(state, json),
+        CliAction::AuditVerify { json } => run_cli_audit_verify(&state, json),
+        CliAction::Compliance { csv } => run_cli_compliance(&state, csv),
+        CliAction::Web { bind, token } => run_cli_web(state, bind, token),
         CliAction::ConfigExport => run_cli_config_export(&state),
         CliAction::ConfigImportEnv { path } => run_cli_config_import_env(&state, &path),
         CliAction::Pin { backup_id, pinned } => run_cli_pin(&state, backup_id, pinned),
@@ -1021,6 +1058,78 @@ fn run_cli_config_import_env(state: &AppState, path: &std::path::Path) -> ExitCo
     }
     println!("Imported {imported} connection(s).");
     ExitCode::SUCCESS
+}
+
+fn run_cli_audit_verify(state: &AppState, json_out: bool) -> ExitCode {
+    match chronobase_core::store::verify_audit_log_chain(state.store.data_dir()) {
+        Ok(count) => {
+            if json_out {
+                println!(r#"{{"valid":true,"entries_verified":{count}}}"#);
+            } else {
+                println!("Audit hash chain VERIFIED ({count} entries).");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            if json_out {
+                let body = serde_json::json!({ "valid": false, "error": err }).to_string();
+                println!("{body}");
+            } else {
+                eprintln!("AUDIT CHAIN TAMPERED: {err}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_cli_compliance(state: &AppState, csv: bool) -> ExitCode {
+    let report = chronobase_core::system::generate_compliance_report(&state.store);
+    if csv {
+        print!(
+            "{}",
+            chronobase_core::system::compliance_report_to_csv(&report)
+        );
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_cli_web(state: Arc<AppState>, bind: Option<String>, token: Option<String>) -> ExitCode {
+    let addr = bind.unwrap_or_else(|| "127.0.0.1:8080".to_string());
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Runtime error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let conn_repo = Arc::new(chronobase_core::connection::StoreConnectionRepository::new(
+        Arc::clone(&state.store),
+    ));
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let res = rt.block_on(chronobase_core::web::run_web_server(
+        &addr,
+        token,
+        chronobase_core::web::ApiRole::Admin,
+        Arc::clone(&state.store),
+        conn_repo,
+        Arc::clone(&state.backup_service),
+        rx,
+    ));
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Web server failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run_cli_pin(state: &AppState, backup_id: u64, pinned: bool) -> ExitCode {

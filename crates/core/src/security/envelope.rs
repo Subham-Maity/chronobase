@@ -542,6 +542,30 @@ fn decrypt_stream_internal(
     Ok(header)
 }
 
+/// Splits a 32-byte recovery key into two XOR shares `(share_a, share_b)` so no single person
+/// holds the full recovery key (P4-15).
+pub fn split_recovery_key_2of2(
+    key: &RecoveryKey,
+) -> Result<(RecoveryKey, RecoveryKey), SecurityError> {
+    let mut share_a = [0u8; 32];
+    getrandom::fill(&mut share_a)
+        .map_err(|e| SecurityError::Crypto(format!("OS RNG failed: {e}")))?;
+    let mut share_b = [0u8; 32];
+    for (i, b) in share_b.iter_mut().enumerate() {
+        *b = key.0[i] ^ share_a[i];
+    }
+    Ok((RecoveryKey(share_a), RecoveryKey(share_b)))
+}
+
+/// Reconstructs a 32-byte recovery key from its two XOR shares.
+pub fn combine_recovery_key_2of2(share_a: &RecoveryKey, share_b: &RecoveryKey) -> RecoveryKey {
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = share_a.0[i] ^ share_b.0[i];
+    }
+    RecoveryKey(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

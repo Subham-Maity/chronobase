@@ -21,3 +21,4 @@ pub mod store;
 pub mod system;
 pub mod tools;
 pub mod updater;
+pub mod web;

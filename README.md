@@ -239,6 +239,8 @@ COMMANDS:
   backup --conn <id>       Run backup for a single connection ID
   cleanup [--dry-run]      Run backup retention cleanup (or preview without deleting)
   doctor [--json]          Check DB tools, disk space, permissions, and key vault
+  audit-verify [--json]    Verify tamper-evident hash chain in logs/audit.jsonl
+  compliance [--format csv] Export SOC 2 / ISO compliance report (json or csv)
   config export            Export secret-free connections, schedules, and retention JSON
   config import-env <file> Import database URLs from a .env file
   scrub                    Verify SHA-256 manifests across all stored snapshots
@@ -252,6 +254,8 @@ COMMANDS:
 
 OPTIONS:
   --headless               Run background cron scheduler without opening a GUI window
+  --web                    Run embedded headless web UI, REST API, and Prometheus /metrics
+  --token <secret>         Require Bearer token for --web /api/* endpoints
   --agent                  Run the encrypted VPS Pull Agent TCP server
   --bind <host:port>       Override VPS agent listen address (default: 127.0.0.1:9443)
   --allow-ip <ip>          Allowlist client IP for --agent (repeatable)

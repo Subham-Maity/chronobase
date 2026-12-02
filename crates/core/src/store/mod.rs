@@ -8,5 +8,5 @@
 pub mod audit;
 pub mod json_store;
 
-pub use audit::append_audit_event;
+pub use audit::{AuditRecord, append_audit_event, verify_audit_log_chain};
 pub use json_store::{AppSettings, JsonStore, Seq, StoreData, StoreError, local_timestamp};

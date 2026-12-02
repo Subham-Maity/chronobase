@@ -115,6 +115,8 @@ impl ConnectionRepository for StoreConnectionRepository {
                 tls_ca_cert: None,
                 mongo_oplog: false,
                 ssh_tunnel: None,
+                environment: None,
+                residency_region: None,
             };
             d.connections.push(conn.clone());
             conn

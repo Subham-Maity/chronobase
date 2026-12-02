@@ -5,6 +5,17 @@ All notable changes to ChronoBase will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-03
+
+### Added
+- **Tamper-Evident Hash-Chained Audit Log:** Upgraded `logs/audit.jsonl` with SHA-256 `prev_hash` / `hash` chaining and added `chronobase audit-verify [--json]` to detect tampering.
+- **Compliance Report Export:** Added `chronobase compliance [--format csv]` exporting encryption, verification, retention, legal-hold, and audit-chain status in JSON or CSV.
+- **Embedded Headless Web UI, Scoped REST API & Prometheus `/metrics`:** Added `chronobase --web [--bind 127.0.0.1:8080] [--token <secret>]` serving a zero-Node HTML status console, Bearer-authenticated `/api/v1/*` endpoints with RBAC roles (`Viewer`/`Operator`/`Admin`), and `/metrics`.
+- **Split Recovery Key & Governance Fields:** Added 2-of-2 XOR recovery key splitting (`split_recovery_key_2of2` / `combine_recovery_key_2of2`), environment tags (`environment`), data residency region tags (`residency_region`), and alert quiet hours (`quiet_hours_start` / `quiet_hours_end`).
+
+### Fixed
+- **Responsive Release Notes Layout:** Replaced fixed-height `ListView` rows with auto-sizing `ScrollView` cards in **Releases & Updates**, and filtered out Markdown table lines so release notes never overlap on small screens or wrap poorly on wide screens.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added

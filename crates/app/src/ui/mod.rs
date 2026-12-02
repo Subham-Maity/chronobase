@@ -1004,6 +1004,8 @@ fn wire_callbacks(
                     telegram_bot_token,
                     telegram_chat_id,
                     heartbeat_url,
+                    quiet_hours_start: None,
+                    quiet_hours_end: None,
                 },
             });
         });
