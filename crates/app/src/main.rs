@@ -56,6 +56,17 @@ enum CliAction {
     Compliance {
         csv: bool,
     },
+    Bench {
+        json: bool,
+    },
+    DiagBundle {
+        out_path: Option<PathBuf>,
+    },
+    Decrypt {
+        input: PathBuf,
+        output: PathBuf,
+        recovery_key: Option<String>,
+    },
     Web {
         bind: Option<String>,
         token: Option<String>,
@@ -98,6 +109,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut web = false;
     let mut bind: Option<String> = None;
     let mut token: Option<String> = None;
+    let mut recovery_key: Option<String> = None;
     let mut format_csv = false;
     let mut allow_ips: Vec<String> = Vec::new();
     let mut allow_urls: Vec<String> = Vec::new();
@@ -142,6 +154,12 @@ fn parse_args() -> Result<CliArgs, String> {
                     .next()
                     .ok_or_else(|| "--token requires a Bearer token string".to_string())?;
                 token = Some(val);
+            }
+            "--recovery-key" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--recovery-key requires a CBREC-... key".to_string())?;
+                recovery_key = Some(val);
             }
             "--format" => {
                 let val = args
@@ -205,6 +223,25 @@ fn parse_args() -> Result<CliArgs, String> {
             "doctor" => CliAction::Doctor { json: json_out },
             "audit-verify" => CliAction::AuditVerify { json: json_out },
             "compliance" => CliAction::Compliance { csv: format_csv },
+            "bench" => CliAction::Bench { json: json_out },
+            "diag-bundle" => CliAction::DiagBundle {
+                out_path: positional.get(1).map(PathBuf::from),
+            },
+            "decrypt" => {
+                let input = positional
+                    .get(1)
+                    .map(PathBuf::from)
+                    .ok_or_else(|| "Usage: chronobase decrypt <input.cbenc> <output> [--recovery-key CBREC-...]".to_string())?;
+                let output = positional
+                    .get(2)
+                    .map(PathBuf::from)
+                    .ok_or_else(|| "Usage: chronobase decrypt <input.cbenc> <output> [--recovery-key CBREC-...]".to_string())?;
+                CliAction::Decrypt {
+                    input,
+                    output,
+                    recovery_key,
+                }
+            }
             "config" => {
                 let sub = positional.get(1).map(String::as_str).ok_or_else(|| {
                     "Usage: chronobase config <export | import-env <path>>".to_string()
@@ -335,6 +372,9 @@ fn print_help() {
            doctor [--json]          Check DB tools, disk space, permissions, and key vault\n  \
            audit-verify [--json]    Verify tamper-evident hash chain in logs/audit.jsonl\n  \
            compliance [--format csv] Export SOC 2 / ISO compliance report (json or csv)\n  \
+           bench [--json]           Benchmark local gzip & XChaCha20-Poly1305 throughput\n  \
+           diag-bundle [out.json]   Generate redacted local-only diagnostic bundle\n  \
+           decrypt <in> <out>       Decrypt a .cbenc backup standalone (with vault or --recovery-key)\n  \
            config export            Export secret-free connections, schedules, and retention JSON\n  \
            config import-env <file> Import database URLs from a .env file\n  \
            scrub                    Verify SHA-256 manifests across all stored snapshots\n  \
@@ -878,6 +918,13 @@ fn main() -> ExitCode {
         CliAction::Doctor { json } => run_cli_doctor(state, json),
         CliAction::AuditVerify { json } => run_cli_audit_verify(&state, json),
         CliAction::Compliance { csv } => run_cli_compliance(&state, csv),
+        CliAction::Bench { json } => run_cli_bench(json),
+        CliAction::DiagBundle { out_path } => run_cli_diag_bundle(state, out_path.as_deref()),
+        CliAction::Decrypt {
+            input,
+            output,
+            recovery_key,
+        } => run_cli_decrypt(&data_dir, &input, &output, recovery_key.as_deref()),
         CliAction::Web { bind, token } => run_cli_web(state, bind, token),
         CliAction::ConfigExport => run_cli_config_export(&state),
         CliAction::ConfigImportEnv { path } => run_cli_config_import_env(&state, &path),
@@ -1127,6 +1174,119 @@ fn run_cli_web(state: Arc<AppState>, bind: Option<String>, token: Option<String>
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Web server failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_cli_bench(json_out: bool) -> ExitCode {
+    let report = chronobase_core::system::run_local_bench();
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        println!(
+            "ChronoBase Bench (4 MiB): gzip={} MB/s (ratio={}) | XChaCha20-Poly1305={} MB/s",
+            report.gzip_mb_per_sec, report.gzip_ratio, report.xchacha20_mb_per_sec
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_cli_diag_bundle(state: Arc<AppState>, out_path: Option<&std::path::Path>) -> ExitCode {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Runtime error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let tools = rt.block_on(state.tool_discovery.status());
+    let bundle = chronobase_core::system::build_diagnostic_bundle(
+        &state.store,
+        &tools,
+        env!("CARGO_PKG_VERSION"),
+    );
+    let json = serde_json::to_string_pretty(&bundle).unwrap_or_else(|_| "{}".to_string());
+    if let Some(path) = out_path {
+        if let Err(e) = std::fs::write(path, json.as_bytes()) {
+            eprintln!("Failed to write diagnostic bundle: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("Wrote redacted diagnostic bundle to {}", path.display());
+    } else {
+        println!("{json}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_cli_decrypt(
+    data_dir: &std::path::Path,
+    input: &std::path::Path,
+    output: &std::path::Path,
+    recovery_key: Option<&str>,
+) -> ExitCode {
+    use chronobase_core::security::{
+        decrypt_cbenc_to_file, default_secret_vault, get_or_init_master_key, parse_recovery_key,
+        unwrap_master_key_with_recovery,
+    };
+    let vault = default_secret_vault(data_dir);
+    let master_key = if let Some(rk_str) = recovery_key {
+        let rk = match parse_recovery_key(rk_str) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("Invalid recovery key: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let wrapped_json = match vault.get_secret("master_kek_recovery_wrapped") {
+            Ok(Some(j)) => j,
+            _ => {
+                eprintln!("No wrapped recovery payload found in vault for {data_dir:?}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let wrapped: chronobase_core::security::WrappedDek =
+            match serde_json::from_str(&wrapped_json) {
+                Ok(w) => w,
+                Err(e) => {
+                    eprintln!("Corrupt wrapped recovery payload: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+        match unwrap_master_key_with_recovery(&wrapped, &rk) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("Failed to unwrap master key: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        match get_or_init_master_key(vault.as_ref()) {
+            Ok((k, _)) => k,
+            Err(e) => {
+                eprintln!("Failed to load master key from vault: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+
+    match decrypt_cbenc_to_file(input, output, &master_key) {
+        Ok(()) => {
+            println!(
+                "Decrypted {} -> {} (SHA-256 verified)",
+                input.display(),
+                output.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Decryption failed: {e}");
             ExitCode::FAILURE
         }
     }

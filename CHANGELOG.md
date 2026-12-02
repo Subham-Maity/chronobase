@@ -5,6 +5,13 @@ All notable changes to ChronoBase will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-03
+
+### Added
+- **Standalone Decryption, Benchmark & Diagnostic CLI:** Added `chronobase decrypt <in> <out> [--recovery-key CBREC-...]` for standalone `.cbenc` recovery, `chronobase bench [--json]` for local gzip/XChaCha20-Poly1305 throughput measurement, and `chronobase diag-bundle [out.json]` for local-only redacted diagnostic bundles.
+- **Trust, Spec & Runbook Documentation:** Added `SECURITY.md` (threat model & vulnerability disclosure), `SPEC.md` (open `CBENC1`, `.manifest.json`, and `audit.jsonl` specifications), and `RUNBOOKS.md` (3-2-1 setup, Forensic Freeze playbook, offline disaster recovery).
+- **Containers & Package Manager Manifests:** Added multi-stage `Dockerfile`, `docker-compose.yml`, `packaging/scoop/chronobase.json`, and `packaging/homebrew/chronobase.rb`.
+
 ## [0.10.0] - 2026-12-03
 
 ### Added

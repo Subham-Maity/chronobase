@@ -1,0 +1,15 @@
+services:
+  chronobase:
+    build: .
+    container_name: chronobase
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - chronobase_data:/data
+    environment:
+      - RUST_LOG=info
+
+volumes:
+  chronobase_data:
+

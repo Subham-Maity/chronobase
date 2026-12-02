@@ -11,7 +11,7 @@ https://github.com/user-attachments/assets/b47a9f76-5efc-4c68-8528-122c70e23e44
 
 <br/>
 
-**ChronoBase** is the pure-Rust native desktop successor to [**ChronoBase v1 (Original Node.js Version)**](https://github.com/Subham-Maity/chronobase/tree/d695de05d8e5966a39b9e0b37e612e182ab9eb48) *(the local backup tool you'll wish you had before that incident)*.<br/>
+**ChronoBase** is the pure-Rust native desktop successor to [**ChronoBase v1 (Original Node.js Version)**](https://github.com/Subham-Maity/chronobase/tree/d695de05d8e5966a39b9e0b37e612e182ab9eb48).<br/>
 No Node.js runtime. No Express server. No webview. Just **Rust + Slint + Tokio** in a single native desktop app, headless scheduler, and encrypted VPS pull agent.
 
 [![Release](https://img.shields.io/github/v/release/Subham-Maity/chronobase?label=release&color=6366f1)](https://github.com/Subham-Maity/chronobase/releases)
@@ -38,9 +38,7 @@ No Node.js runtime. No Express server. No webview. Just **Rust + Slint + Tokio**
 
 ## All Features and Why They Matter
 
-Whether you are a solo founder, developer, or team member, here is **every feature** in ChronoBase explained in plain English:
-
-| # | Feature | What It Is (Plain English) | Why You Should Use It |
+| # | Feature | What It Is | Why Use It |
 |---|---|---|---|
 | 1 | **5 Database Engines** | Backs up **PostgreSQL, MongoDB, MySQL/MariaDB, SQLite, and Redis**. | Protect all your app databases and caches from one simple desktop app. |
 | 2 | **One-Click & Group Backups** | Click **Back up all**, **Back up group**, or back up one DB at a time. | Take instant safety copies before updates, deployments, or risky changes. |
@@ -49,7 +47,7 @@ Whether you are a solo founder, developer, or team member, here is **every featu
 | 5 | **Partial Table / Collection Restore** | Restore only specific tables or collections instead of the entire database. | Fix one broken table in minutes without wiping the rest of your data. |
 | 6 | **DB-to-DB One-Click Migration** | Copy any database directly into another (e.g., server → local laptop) with version checks. | Clone production data to your laptop or move between servers effortlessly. |
 | 7 | **Encrypted VPS Pull Bridge** | Runs a tiny agent on your VPS (`--agent`) so your laptop can pull backups securely without opening database ports. | Back up private server databases safely; the temporary VPS file is auto-deleted after download. |
-| 8 | **Automatic Cron Schedules & Run Now** | Set daily/hourly/weekly/monthly schedules with an instant **Run** button and missed-run catch-up. | Set it once and never forget a backup again—even if your PC was asleep. |
+| 8 | **Automatic Cron Schedules & Run Now** | Set daily/hourly/weekly/monthly schedules with an instant **Run** button and missed-run catch-up. | Set it once and never forget a backup again, even if your PC was asleep. |
 | 9 | **System Tray & Auto-Start** | Toggle **Run in background** and **Run on OS startup** from the sidebar, or install as a native OS service. | Keeps your scheduled backups running silently even when you close the window. |
 | 10 | **Automatic Retention & GFS Rules** | Automatically cleans up old backups by count, age, or calendar buckets (hourly/daily/weekly/monthly/yearly). | Saves disk space automatically while **always keeping your newest healthy backup**. |
 | 11 | **Legal Hold (Pinning)** | Click **Pin** on any important backup (tax year, audit, pre-launch). | Guarantees auto-cleanup and accidental deletes can never erase that snapshot. |
@@ -59,7 +57,7 @@ Whether you are a solo founder, developer, or team member, here is **every featu
 | 15 | **Tamper-Proof Manifests & Bit-Rot Scrubber** | Saves a SHA-256 fingerprint for every backup and checks all files on demand (**Scrub Checksums** / `chronobase scrub`). | Proves your backup files haven't silently corrupted on disk over time. |
 | 16 | **PostgreSQL Formats & Cluster Globals** | Supports Plain SQL, Custom (`-Fc`), and Directory (`-Fd`) formats plus `pg_dumpall --globals-only` and `pg_basebackup`. | Faster parallel backups/restores and automatic verification with `pg_restore --list`. |
 | 17 | **Offsite S3 Storage & Object Lock** | Automatically uploads backups to **AWS S3, Cloudflare R2, Backblaze B2, or MinIO** with optional Object Lock. | Protects against laptop theft, fire, or ransomware (even keys cannot delete locked objects). |
-| 18 | **Failure Alerts & Heartbeat Switch** | Sends instant failure alerts to **Slack, Discord, Telegram, or Webhooks**, plus dead-man's switch pings and quiet hours. | Know immediately if a backup fails—or if your backup machine went silent. |
+| 18 | **Failure Alerts & Heartbeat Switch** | Sends instant failure alerts to **Slack, Discord, Telegram, or Webhooks**, plus dead-man's switch pings and quiet hours. | Know immediately if a backup fails, or if your backup machine went silent. |
 | 19 | **Anomaly & Schema Drift Detection** | Warns and pauses pruning if a backup suddenly shrinks by >50%, and detects added/removed tables between runs. | Catches accidental mass deletes or unexpected database changes before old backups are pruned. |
 | 20 | **Automated Restore Drills** | `chronobase drill` restores a backup into a scratch DB, runs your sanity checks, and measures recovery time (RTO). | Proves your backups actually restore cleanly instead of assuming they work. |
 | 21 | **Test Connection, Pooler & TLS Checks** | **Test connection** button checks reachability, warns about PgBouncer/Supavisor poolers, and supports strict TLS CA certs. | Catches wrong passwords or misconfigured poolers before you rely on a schedule. |
@@ -141,7 +139,7 @@ flowchart LR
 
 ### Backup, Restore & Wipe Behavior
 - **PostgreSQL (`pg_dump` & `psql`):**
-  - Splits credentials using `url::Url` — passes password via `PGPASSWORD` env var and password-free URI in `argv`.
+  - Splits credentials using `url::Url`: passes password via `PGPASSWORD` env var and password-free URI in `argv`.
   - Dumps with `--clean --if-exists --no-owner -f <GroupSlug>/<NameSlug>_YYYYMMDD_HHMMSS.sql`.
   - Restores with `psql -v ON_ERROR_STOP=1 --single-transaction -f <file>` to either the original database or a different target URL.
   - Wipes `public` schema safely on confirmation (`60s` timeout).
@@ -154,7 +152,7 @@ flowchart LR
   - Failed backups record `error_msg` in `chronobase-data.json` and surface it in a dedicated detail strip on the **Backups** page.
   - Failed history entries are pruned first past 500 entries; successful snapshots are never silently evicted (only removed manually or by retention).
 
-### Performance Profile (Measured on Windows 11 x64 Release — v0.1.0 baseline)
+### Performance Profile (Measured on Windows 11 x64 Release, v0.1.0 baseline)
 
 | Renderer Feature | Release Binary Size | Window Visible (Startup) | Idle RSS | Verification |
 |---|---|---|---|---|
@@ -165,7 +163,7 @@ flowchart LR
 
 ## <img src="assets/icons/shield.svg" width="22" height="22" align="absmiddle" alt="" /> VPS Pull Bridge and DB-to-DB Migration
 
-Never expose PostgreSQL (`5432`) or MongoDB (`27017`) ports to the public internet just to pull production backups. ChronoBase lets you run a zero-trust, encrypted pull agent on any VPS (`chronobase --agent`) and pull snapshots in one click from your local desktop — either straight into local `backups/` storage **or** automatically restored into a local development/staging database — then **deletes the temporary dump from the VPS** once verified.
+Never expose PostgreSQL (`5432`) or MongoDB (`27017`) ports to the public internet just to pull production backups. ChronoBase lets you run a zero-trust, encrypted pull agent on any VPS (`chronobase --agent`) and pull snapshots in one click from your local desktop, either straight into local `backups/` storage **or** automatically restored into a local development/staging database, then **deletes the temporary dump from the VPS** once verified.
 
 ### 1. Zero-Trust VPS Pull Security Architecture
 
@@ -184,7 +182,7 @@ Never expose PostgreSQL (`5432`) or MongoDB (`27017`) ports to the public intern
 
 ### 2. Quick Setup (Local <-> VPS Pull)
 
-**Step A — On your VPS:**
+**Step A: On your VPS:**
 ```bash
 # 1. Generate a 256-bit pairing key and 0600 config (copy the printed key)
 chronobase agent-init --bind 0.0.0.0:9443
@@ -193,7 +191,7 @@ chronobase agent-init --bind 0.0.0.0:9443
 chronobase --agent --bind 0.0.0.0:9443 --allow-ip <YOUR_HOME_OR_TAILSCALE_IP>
 ```
 
-**Step B — On your desktop app:**
+**Step B: On your desktop app:**
 1. Open **VPS & Migrate** (click the **`(i)`** button on any tab for quick in-app setup steps).
 2. Click **Add VPS peer**, fill in a name, endpoint (`host:9443`), engine (`Postgres` or `MongoDB`), the VPS-local DB URL (`postgresql://user:pass@127.0.0.1:5432/app`), and the pairing key (verify the SHA-256 fingerprint matches!).
 3. Choose **Pull destination**: `Local backups/ storage ONLY` **or** any local ChronoBase database connection.
@@ -261,6 +259,9 @@ COMMANDS:
   doctor [--json]          Check DB tools, disk space, permissions, and key vault
   audit-verify [--json]    Verify tamper-evident hash chain in logs/audit.jsonl
   compliance [--format csv] Export SOC 2 / ISO compliance report (json or csv)
+  bench [--json]           Benchmark local gzip & XChaCha20-Poly1305 throughput
+  diag-bundle [out.json]   Generate redacted local-only diagnostic bundle
+  decrypt <in> <out>       Decrypt a .cbenc backup standalone (with vault or --recovery-key)
   config export            Export secret-free connections, schedules, and retention JSON
   config import-env <file> Import database URLs from a .env file
   scrub                    Verify SHA-256 manifests across all stored snapshots
@@ -287,7 +288,7 @@ OPTIONS:
 ### Auto-Start on Boot (`--headless`)
 
 <details>
-<summary><strong>Windows — Startup folder or Task Scheduler</strong></summary>
+<summary><strong>Windows: Startup folder or Task Scheduler</strong></summary>
 
 1. Press `Win + R` → type `shell:startup` → Enter.
 2. Create a shortcut to `chronobase.exe` and append `--headless` to **Target** (e.g. `"C:\Tools\ChronoBase\chronobase.exe" --headless`).
@@ -295,7 +296,7 @@ OPTIONS:
 </details>
 
 <details>
-<summary><strong>macOS — <code>launchd</code></strong></summary>
+<summary><strong>macOS: <code>launchd</code></strong></summary>
 
 Create `~/Library/LaunchAgents/com.chronobase.plist`:
 
@@ -322,7 +323,7 @@ Load with `launchctl load ~/Library/LaunchAgents/com.chronobase.plist`.
 </details>
 
 <details>
-<summary><strong>Linux — <code>systemd</code> user service</strong></summary>
+<summary><strong>Linux: <code>systemd</code> user service</strong></summary>
 
 Create `~/.config/systemd/user/chronobase.service`:
 
@@ -437,9 +438,9 @@ cargo build --release --locked -p chronobase --no-default-features --features so
 Built and maintained by **Subham Maity**:
 - **GitHub:** [github.com/Subham-Maity](https://github.com/Subham-Maity)
 - **Instagram:** [@subham_xam](https://www.instagram.com/subham_xam/)
-- **Original v1:** [ChronoBase v1 (Original Node.js Version — `d695de05d8e5966a39b9e0b37e612e182ab9eb48`)](https://github.com/Subham-Maity/chronobase/tree/d695de05d8e5966a39b9e0b37e612e182ab9eb48)
+- **Original v1:** [ChronoBase v1 (Original Node.js Version, `d695de05d8e5966a39b9e0b37e612e182ab9eb48`)](https://github.com/Subham-Maity/chronobase/tree/d695de05d8e5966a39b9e0b37e612e182ab9eb48)
 
-Contributions, bug reports, and PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions, bug reports, and PRs are welcome (see [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [SPEC.md](SPEC.md), and [RUNBOOKS.md](RUNBOOKS.md)).
 
 ---
 
