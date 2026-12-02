@@ -5,4 +5,3 @@ pub mod service;
 
 pub use model::{DrillAssertion, DrillAssertionOutcome, DrillResult};
 pub use service::run_restore_drill;
-

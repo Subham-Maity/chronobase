@@ -34,4 +34,3 @@ pub fn append_audit_event(data_dir: &Path, event: &str, detail: &str) {
         let _ = writeln!(f, "{line}");
     }
 }
-

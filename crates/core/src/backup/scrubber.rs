@@ -67,4 +67,3 @@ pub fn scrub_all_backups(store: &JsonStore, repo: &dyn BackupRepository) -> Scru
 
     report
 }
-

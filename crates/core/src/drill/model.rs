@@ -40,4 +40,3 @@ pub struct DrillResult {
     /// Error message if restore itself failed.
     pub error: Option<String>,
 }
-
