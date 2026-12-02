@@ -1,5 +1,5 @@
 cask "chronobase" do
-  version "1.0.0"
+  version "1.0.1"
   sha256 :no_check
 
   url "https://github.com/Subham-Maity/chronobase/releases/download/v#{version}/ChronoBase-macos-arm64.dmg"

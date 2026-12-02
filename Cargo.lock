@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "chronobase"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "chronobase-core",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "chronobase-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64",
  "chacha20poly1305",

@@ -358,6 +358,90 @@ async fn retention_deletes_old_files_keeps_newest_and_blocks_path_traversal() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn encryption_manifest_tamper_detection_and_decrypt_round_trip() {
+    use chronobase_core::backup::{
+        BackupManifest, compute_path_sha256, scrub_all_backups, write_manifest,
+    };
+    use chronobase_core::security::{
+        decrypt_cbenc_to_file, encrypt_file_to_cbenc, generate_master_key,
+    };
+
+    let dir = temp_dir("tamper_e2e");
+    let store = Arc::new(JsonStore::open(dir.clone()).expect("open"));
+    let bk_repo = Arc::new(StoreBackupRepository::new(Arc::clone(&store)));
+
+    let sub = store.backups_dir().join("Prod").join("2026-12-03");
+    fs::create_dir_all(&sub).expect("mkdir");
+    let plain = sub.join("raw.sql");
+    let enc = sub.join("raw.sql.cbenc");
+    let dec = dir.join("restored.sql");
+    fs::write(&plain, "CREATE TABLE ledger (id int);\n").expect("write");
+
+    let key = generate_master_key().expect("key");
+    let (_orig_sha, _) = encrypt_file_to_cbenc(&plain, &enc, &key, true).expect("encrypt");
+    let sha = compute_path_sha256(&enc).expect("sha");
+    let size = fs::metadata(&enc).expect("meta").len();
+    write_manifest(
+        &enc,
+        &BackupManifest {
+            version: 1,
+            db_type: DbKind::Postgres,
+            format: "plain_sql".into(),
+            sha256: sha,
+            size_bytes: size,
+            encrypted: true,
+            compressed: true,
+            tool_version: None,
+            globals_file: None,
+            created_at: "2026-12-03 00:00:00".into(),
+            verified: true,
+        },
+    )
+    .expect("manifest");
+
+    bk_repo
+        .record(RecordBackupInput {
+            connection_id: 1,
+            connection_name: "Ledger".into(),
+            group_name: "Prod".into(),
+            db_type: DbKind::Postgres,
+            source_kind: BackupSourceKind::Direct,
+            file_path: "Prod/2026-12-03/raw.sql.cbenc".into(),
+            file_size: size,
+            status: BackupStatus::Success,
+            error_msg: None,
+            encrypted: true,
+            compressed: true,
+            verified: true,
+            log_file: None,
+        })
+        .expect("record");
+
+    // 1. Clean scrub + decrypt succeeds
+    let ok_scrub = scrub_all_backups(&store, bk_repo.as_ref());
+    assert_eq!(ok_scrub.verified_ok, 1);
+    assert!(ok_scrub.corrupted.is_empty());
+    decrypt_cbenc_to_file(&enc, &dec, &key).expect("decrypt");
+    assert_eq!(
+        fs::read_to_string(&dec).expect("read"),
+        "CREATE TABLE ledger (id int);\n"
+    );
+
+    // 2. Corrupt 1 byte in .cbenc and verify scrubber detects bit-rot
+    let mut bytes = fs::read(&enc).expect("read enc");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xFF;
+    fs::write(&enc, &bytes).expect("corrupt");
+
+    let bad_scrub = scrub_all_backups(&store, bk_repo.as_ref());
+    assert_eq!(bad_scrub.corrupted.len(), 1);
+    assert!(decrypt_cbenc_to_file(&enc, &dir.join("bad.sql"), &key).is_err());
+
+    drop(store);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn v3_schema_loads_with_retention_disabled_and_deletes_nothing() {
     let dir = temp_dir("v3_schema");
@@ -423,6 +507,90 @@ async fn v3_schema_loads_with_retention_disabled_and_deletes_nothing() {
 
     drop(ret_svc);
     drop(bk_svc);
+    drop(store);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn encryption_manifest_tamper_detection_and_decrypt_round_trip() {
+    use chronobase_core::backup::{
+        BackupManifest, compute_path_sha256, scrub_all_backups, write_manifest,
+    };
+    use chronobase_core::security::{
+        decrypt_cbenc_to_file, encrypt_file_to_cbenc, generate_master_key,
+    };
+
+    let dir = temp_dir("tamper_e2e");
+    let store = Arc::new(JsonStore::open(dir.clone()).expect("open"));
+    let bk_repo = Arc::new(StoreBackupRepository::new(Arc::clone(&store)));
+
+    let sub = store.backups_dir().join("Prod").join("2026-12-03");
+    fs::create_dir_all(&sub).expect("mkdir");
+    let plain = sub.join("raw.sql");
+    let enc = sub.join("raw.sql.cbenc");
+    let dec = dir.join("restored.sql");
+    fs::write(&plain, "CREATE TABLE ledger (id int);\n").expect("write");
+
+    let key = generate_master_key().expect("key");
+    let (_orig_sha, _) = encrypt_file_to_cbenc(&plain, &enc, &key, true).expect("encrypt");
+    let sha = compute_path_sha256(&enc).expect("sha");
+    let size = fs::metadata(&enc).expect("meta").len();
+    write_manifest(
+        &enc,
+        &BackupManifest {
+            version: 1,
+            db_type: DbKind::Postgres,
+            format: "plain_sql".into(),
+            sha256: sha,
+            size_bytes: size,
+            encrypted: true,
+            compressed: true,
+            tool_version: None,
+            globals_file: None,
+            created_at: "2026-12-03 00:00:00".into(),
+            verified: true,
+        },
+    )
+    .expect("manifest");
+
+    bk_repo
+        .record(RecordBackupInput {
+            connection_id: 1,
+            connection_name: "Ledger".into(),
+            group_name: "Prod".into(),
+            db_type: DbKind::Postgres,
+            source_kind: BackupSourceKind::Direct,
+            file_path: "Prod/2026-12-03/raw.sql.cbenc".into(),
+            file_size: size,
+            status: BackupStatus::Success,
+            error_msg: None,
+            encrypted: true,
+            compressed: true,
+            verified: true,
+            log_file: None,
+        })
+        .expect("record");
+
+    // 1. Clean scrub + decrypt succeeds
+    let ok_scrub = scrub_all_backups(&store, bk_repo.as_ref());
+    assert_eq!(ok_scrub.verified_ok, 1);
+    assert!(ok_scrub.corrupted.is_empty());
+    decrypt_cbenc_to_file(&enc, &dec, &key).expect("decrypt");
+    assert_eq!(
+        fs::read_to_string(&dec).expect("read"),
+        "CREATE TABLE ledger (id int);\n"
+    );
+
+    // 2. Corrupt 1 byte in .cbenc and verify scrubber detects bit-rot
+    let mut bytes = fs::read(&enc).expect("read enc");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xFF;
+    fs::write(&enc, &bytes).expect("corrupt");
+
+    let bad_scrub = scrub_all_backups(&store, bk_repo.as_ref());
+    assert_eq!(bad_scrub.corrupted.len(), 1);
+    assert!(decrypt_cbenc_to_file(&enc, &dir.join("bad.sql"), &key).is_err());
+
     drop(store);
     let _ = fs::remove_dir_all(&dir);
 }

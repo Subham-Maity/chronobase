@@ -1,11 +1,11 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Local-first native database backup manager for PostgreSQL, MongoDB, MySQL, SQLite, and Redis.",
   "homepage": "https://github.com/Subham-Maity/chronobase",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Subham-Maity/chronobase/releases/download/v1.0.0/ChronoBase-windows-x64.zip",
+      "url": "https://github.com/Subham-Maity/chronobase/releases/download/v1.0.1/ChronoBase-windows-x64.zip",
       "bin": "chronobase.exe"
     }
   },

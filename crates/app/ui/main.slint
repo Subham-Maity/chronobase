@@ -213,6 +213,9 @@ export component MainWindow inherits Window {
     in-out property <bool> delete-all-modal-open: false;
     in-out property <string> delete-all-input: "";
 
+    // Quick-jump Command Palette (Ctrl+K)
+    in-out property <bool> palette-open: false;
+
     // Generic Confirm Modal state
     in-out property <bool> confirm-open: false;
     in-out property <string> confirm-title: "";
@@ -1856,6 +1859,67 @@ export component MainWindow inherits Window {
 
         for t in toasts: ToastBanner {
             item: t;
+        }
+    }
+
+    // ── Global Ctrl+K Command Palette Shortcut ──
+    FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "k" || event.text == "K")) {
+                palette-open = !palette-open;
+                return accept;
+            }
+            if (event.text == Key.Escape && palette-open) {
+                palette-open = false;
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // ── Quick Command Palette Modal (Ctrl+K) ──
+    ModalOverlay {
+        open: palette-open;
+        modal-width: 440px;
+        backdrop-clicked => { palette-open = false; }
+
+        VerticalLayout {
+            spacing: 10px;
+            alignment: start;
+
+            Text {
+                text: "Quick Jump (Ctrl+K)";
+                font-family: Palette.font-ui;
+                font-size: Type.section;
+                font-weight: 700;
+                color: Palette.ink-1;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                GhostButton { text: "Dashboard"; horizontal-stretch: 1; clicked => { palette-open = false; active-page = "dashboard"; root.navigate("dashboard"); } }
+                GhostButton { text: "Connections"; horizontal-stretch: 1; clicked => { palette-open = false; active-page = "connections"; root.navigate("connections"); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                GhostButton { text: "Backups"; horizontal-stretch: 1; clicked => { palette-open = false; active-page = "backups"; root.navigate("backups"); } }
+                GhostButton { text: "VPS & Migrate"; horizontal-stretch: 1; clicked => { palette-open = false; active-page = "bridge"; root.navigate("bridge"); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                GhostButton { text: "Schedules"; horizontal-stretch: 1; clicked => { palette-open = false; active-page = "schedules"; root.navigate("schedules"); } }
+                GhostButton { text: "Setup"; horizontal-stretch: 1; clicked => { palette-open = false; active-page = "setup"; root.navigate("setup"); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                GhostButton { text: "Releases"; horizontal-stretch: 1; clicked => { palette-open = false; active-page = "releases"; root.navigate("releases"); } }
+                GhostButton { text: "Danger Zone"; horizontal-stretch: 1; clicked => { palette-open = false; active-page = "danger"; root.navigate("danger"); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                PrimaryButton { text: "Back up all"; horizontal-stretch: 1; clicked => { palette-open = false; root.backup-all(); } }
+                GhostButton { text: "Scrub Checksums"; horizontal-stretch: 1; clicked => { palette-open = false; root.run-scrub(); } }
+            }
         }
     }
 }

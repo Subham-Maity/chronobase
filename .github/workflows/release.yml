@@ -178,7 +178,7 @@ jobs:
           cat <<EOF > release-notes.md
           # ChronoBase ${TAG}
 
-          ChronoBase is the native Rust rewrite of the [ChronoBase v1 (Node.js)](https://github.com/${REPO}/tree/d695de05d8e5966a39b9e0b37e612e182ab9eb48) — a local-first backup manager for PostgreSQL and MongoDB. Zero cloud, tiny footprint, fast startup, and full compatibility with v1 \`chronobase-data.json\` files.
+          ChronoBase is the native Rust rewrite of the [ChronoBase v1 (Node.js)](https://github.com/${REPO}/tree/d695de05d8e5966a39b9e0b37e612e182ab9eb48), a local-first backup manager for PostgreSQL, MongoDB, MySQL, SQLite, and Redis. Zero cloud, tiny footprint, fast startup, and full compatibility with v1 \`chronobase-data.json\` files.
 
           ## What's New in ${TAG}
 

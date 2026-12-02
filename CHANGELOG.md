@@ -5,6 +5,13 @@ All notable changes to ChronoBase will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-03
+
+### Added
+- **Keyboard Command Palette (`Ctrl+K`):** Press `Ctrl+K` anywhere in the desktop UI to jump directly to any tab or trigger **Back up all** / **Scrub Checksums**.
+- **Read-Only AI/MCP Health Endpoint:** Added `GET /api/v1/mcp/health` to `chronobase --web` returning read-only snapshot, encryption, and audit-chain health JSON.
+- **End-to-End Tamper Detection Test & Winget Manifest:** Added `encryption_manifest_tamper_detection_and_decrypt_round_trip` integration test (`encrypt -> corrupt -> detect -> verify`) and `packaging/winget/SubhamMaity.ChronoBase.yaml`.
+
 ## [1.0.0] - 2026-12-03
 
 ### Added

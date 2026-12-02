@@ -87,7 +87,7 @@ pub async fn run_web_server(
                             let metrics = render_prometheus_metrics(&st);
                             let _ = write_http(&mut stream, "200 OK", "text/plain; version=0.0.4", &metrics).await;
                         }
-                        ("GET", "/api/v1/status") => {
+                        ("GET", "/api/v1/status") | ("GET", "/api/v1/mcp/health") => {
                             let report = crate::system::generate_compliance_report(&st);
                             let body = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into());
                             let _ = write_http(&mut stream, "200 OK", "application/json", &body).await;
