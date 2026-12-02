@@ -2,6 +2,8 @@
 
 use slint::Weak;
 
+use chronobase_core::platform;
+use chronobase_core::store::AppSettings;
 use chronobase_core::tools::ToolStatus;
 
 use crate::ui::MainWindow;
@@ -48,5 +50,46 @@ pub fn push_tools(weak: &Weak<MainWindow>, status: ToolStatus) {
                 .into(),
         );
         win.set_recheck_busy(false);
+    });
+}
+
+/// Pushes security, offsite S3, alerts, and native service status to the Setup page.
+pub fn push_settings_and_service(weak: &Weak<MainWindow>, settings: &AppSettings) {
+    let weak = weak.clone();
+    let settings = settings.clone();
+    let installed = platform::headless_service_status().starts_with("Installed");
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(win) = weak.upgrade() else {
+            return;
+        };
+        win.set_sec_encrypt(settings.encrypt_at_rest);
+        win.set_sec_compress(settings.compress_backups);
+        win.set_sec_min_disk_mb(settings.min_free_disk_mb.to_string().into());
+        win.set_s3_enabled(settings.s3.enabled);
+        win.set_s3_endpoint(settings.s3.endpoint.into());
+        win.set_s3_bucket(settings.s3.bucket.into());
+        win.set_s3_region(settings.s3.region.into());
+        win.set_s3_prefix(settings.s3.prefix.into());
+        win.set_s3_access_key(settings.s3.access_key.into());
+        win.set_s3_secret_key("".into());
+        win.set_alert_webhook_url(settings.alerts.webhook_url.unwrap_or_default().into());
+        win.set_alert_slack_url(settings.alerts.slack_webhook_url.unwrap_or_default().into());
+        win.set_alert_discord_url(
+            settings
+                .alerts
+                .discord_webhook_url
+                .unwrap_or_default()
+                .into(),
+        );
+        win.set_alert_telegram_token(
+            settings
+                .alerts
+                .telegram_bot_token
+                .unwrap_or_default()
+                .into(),
+        );
+        win.set_alert_telegram_chat_id(settings.alerts.telegram_chat_id.unwrap_or_default().into());
+        win.set_alert_heartbeat_url(settings.alerts.heartbeat_url.unwrap_or_default().into());
+        win.set_service_installed(installed);
     });
 }

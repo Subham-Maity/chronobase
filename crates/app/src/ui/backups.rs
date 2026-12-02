@@ -81,6 +81,9 @@ pub fn push_backups(weak: &Weak<MainWindow>, mut backups: Vec<BackupEntry>, grou
                     size_text: fmt_size(b.file_size).into(),
                     when_text: fmt_relative(&b.created_at).into(),
                     exact_time: b.created_at.into(),
+                    encrypted: b.encrypted,
+                    verified: b.verified,
+                    has_log: b.log_file.is_some(),
                 }
             })
             .collect();

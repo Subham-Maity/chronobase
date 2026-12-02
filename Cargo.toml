@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Subham-Maity/chronobase"
@@ -33,18 +33,21 @@ directories = "6.0"
 # Advisory file locking on the JSON store
 fs4 = "1.1"
 # Windows console attachment and startup registry integration
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_System_Registry"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_System_Registry", "Win32_System_Power", "Win32_Storage_FileSystem", "Win32_Security_Credentials"] }
 # Native desktop UI + built-in cross-platform system tray
 slint = { version = "1.19.1", default-features = false, features = ["compat-1-18", "std", "backend-winit", "system-tray"] }
 slint-build = "1.19.1"
 # Dev-only mocking for CommandRunner and repositories
 mockall = "0.15"
-# Pure-Rust cryptography for VPS bridge (HMAC-SHA256, ChaCha20-Poly1305, constant-time compare, CSPRNG)
+# Pure-Rust cryptography for VPS bridge & encryption at rest
 sha2 = "0.11"
 hmac = "0.13"
 chacha20poly1305 = "0.11"
 subtle = "2.6"
 getrandom = "0.4"
+base64 = "0.23"
+# Streaming compression for backup artifacts (pure-Rust miniz_oxide backend)
+flate2 = "1.1"
 
 [profile.release]
 lto = "fat"

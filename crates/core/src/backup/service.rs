@@ -3,27 +3,42 @@
 use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Local;
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 use tokio::sync::Mutex;
 
 use crate::backup::engine::{
     CommandRunner, CommandSpec, TempSecretFile, build_mongodump_spec, build_mongorestore_spec,
-    build_pg_dump_spec, build_psql_restore_spec, build_psql_wipe_spec, is_config_flag_unsupported,
+    build_pg_dump_spec_formatted, build_pg_dumpall_globals_spec, build_pg_restore_spec,
+    build_pg_restore_verify_spec, build_psql_restore_spec, build_psql_wipe_spec,
+    is_config_flag_unsupported,
+};
+use crate::backup::manifest::{
+    BackupManifest, compute_path_sha256, manifest_path_for, verify_manifest_if_present,
+    write_manifest,
 };
 use crate::backup::{
     BackupEntry, BackupError, BackupRepository, BackupRunResult, BackupSourceKind, BackupStatus,
     RecordBackupInput, RestoreTarget,
 };
-use crate::connection::{Connection, ConnectionRepository, DbKind};
+use crate::connection::{Connection, ConnectionRepository, DbKind, PgBackupFormat};
 use crate::constant::{BACKUP_TIMEOUT, WIPE_TIMEOUT};
+use crate::offsite;
 use crate::platform;
+use crate::security::{
+    decrypt_cbenc_to_file, default_secret_vault, encrypt_file_to_cbenc, get_or_init_master_key,
+    pack_dir_to_cbenc, unpack_cbenc_to_dir,
+};
 use crate::slug::slugify;
-use crate::store::JsonStore;
+use crate::store::{AppSettings, JsonStore};
 use crate::tools::ToolDiscovery;
 
 /// Service interface for backups, restores, wipes, and history queries.
@@ -122,9 +137,31 @@ impl DefaultBackupService {
         // B-07: serialize concurrent backup attempts for the same connection ID.
         let conn_mutex = self.conn_lock(conn.id);
         let _conn_guard = conn_mutex.lock().await;
+        // Hold an OS sleep-inhibitor for the duration of the backup.
+        let _sleep_guard = platform::SleepInhibitorGuard::acquire();
 
-        match self.execute_backup(conn).await {
-            Ok((rel_path, size)) => {
+        let settings = self.store.read_with(|d| d.settings.clone());
+        let mut run_log = Vec::new();
+        run_log.push(format!(
+            "[{}] Starting backup for '{}' ({})",
+            crate::store::local_timestamp(),
+            conn.name,
+            conn.db_type.as_str()
+        ));
+
+        // Disk-space preflight check before invoking dump tools.
+        if settings.min_free_disk_mb > 0 {
+            let min_bytes = settings.min_free_disk_mb.saturating_mul(1024 * 1024);
+            if let Some(avail) = platform::available_disk_bytes(self.store.backups_dir())
+                && avail < min_bytes
+            {
+                let msg = format!(
+                    "Insufficient free disk space: {} MB available, {} MB required",
+                    avail / (1024 * 1024),
+                    settings.min_free_disk_mb
+                );
+                run_log.push(format!("ERROR: {msg}"));
+                let log_file = write_run_log(self.store.data_dir(), conn.id, &run_log);
                 let entry = self
                     .backup_repo
                     .record(RecordBackupInput {
@@ -133,10 +170,52 @@ impl DefaultBackupService {
                         group_name: conn.group_name.clone(),
                         db_type: conn.db_type,
                         source_kind: BackupSourceKind::Direct,
-                        file_path: rel_path,
-                        file_size: size,
+                        file_path: String::new(),
+                        file_size: 0,
+                        status: BackupStatus::Failed,
+                        error_msg: Some(msg),
+                        encrypted: false,
+                        compressed: false,
+                        verified: false,
+                        log_file,
+                    })
+                    .unwrap_or_else(|e| failed_placeholder(conn, e.to_string()));
+                let _ = self.store.flush_now();
+                return BackupRunResult {
+                    connection_id: conn.id,
+                    connection_name: conn.name.clone(),
+                    entry,
+                };
+            }
+        }
+
+        match self.execute_backup(conn, &settings, &mut run_log).await {
+            Ok(outcome) => {
+                run_log.push(format!(
+                    "SUCCESS: {} ({} bytes, encrypted={}, compressed={}, verified={})",
+                    outcome.rel_path,
+                    outcome.size,
+                    outcome.encrypted,
+                    outcome.compressed,
+                    outcome.verified
+                ));
+                let log_file = write_run_log(self.store.data_dir(), conn.id, &run_log);
+                let entry = self
+                    .backup_repo
+                    .record(RecordBackupInput {
+                        connection_id: conn.id,
+                        connection_name: conn.name.clone(),
+                        group_name: conn.group_name.clone(),
+                        db_type: conn.db_type,
+                        source_kind: BackupSourceKind::Direct,
+                        file_path: outcome.rel_path,
+                        file_size: outcome.size,
                         status: BackupStatus::Success,
                         error_msg: None,
+                        encrypted: outcome.encrypted,
+                        compressed: outcome.compressed,
+                        verified: outcome.verified,
+                        log_file,
                     })
                     .unwrap_or_else(|e| failed_placeholder(conn, e.to_string()));
                 if let Err(err) = self.store.flush_now() {
@@ -146,6 +225,8 @@ impl DefaultBackupService {
                     connection_id = conn.id,
                     backup_id = entry.id,
                     size = entry.file_size,
+                    encrypted = entry.encrypted,
+                    verified = entry.verified,
                     "backup completed"
                 );
                 BackupRunResult {
@@ -156,6 +237,8 @@ impl DefaultBackupService {
             }
             Err(err) => {
                 let msg = err.to_string();
+                run_log.push(format!("ERROR: {msg}"));
+                let log_file = write_run_log(self.store.data_dir(), conn.id, &run_log);
                 tracing::error!(connection_id = conn.id, error = %msg, "backup failed");
                 let entry = self
                     .backup_repo
@@ -169,6 +252,10 @@ impl DefaultBackupService {
                         file_size: 0,
                         status: BackupStatus::Failed,
                         error_msg: Some(msg),
+                        encrypted: false,
+                        compressed: false,
+                        verified: false,
+                        log_file,
                     })
                     .unwrap_or_else(|e| failed_placeholder(conn, e.to_string()));
                 if let Err(err) = self.store.flush_now() {
@@ -183,7 +270,12 @@ impl DefaultBackupService {
         }
     }
 
-    async fn execute_backup(&self, conn: &Connection) -> Result<(String, u64), BackupError> {
+    async fn execute_backup(
+        &self,
+        conn: &Connection,
+        settings: &AppSettings,
+        run_log: &mut Vec<String>,
+    ) -> Result<BackupOutcome, BackupError> {
         let group_slug = slugify(&conn.group_name);
         let name_slug = slugify(&conn.name);
         let now = Local::now();
@@ -205,18 +297,32 @@ impl DefaultBackupService {
 
         let tool_status = self.tools.status().await;
 
-        match conn.db_type {
+        let (raw_path, raw_name, is_dir, verified, globals_file) = match conn.db_type {
             DbKind::Postgres => {
                 let bin = tool_status
                     .pg_dump
                     .ok_or(BackupError::ToolMissing { tool: "pg_dump" })?;
-                let file_name = format!("{base_name}.sql");
-                let part_path = target_dir.join(format!("{file_name}.part"));
-                let full_path = target_dir.join(&file_name);
-                let spec = build_pg_dump_spec(bin, conn.url.expose(), &part_path, timeout)?;
+                let (artifact_name, is_dir) = match conn.pg_format {
+                    PgBackupFormat::PlainSql => (format!("{base_name}.sql"), false),
+                    PgBackupFormat::Custom => (format!("{base_name}.dump"), false),
+                    PgBackupFormat::Directory => (base_name.clone(), true),
+                };
+                let part_path = target_dir.join(format!("{artifact_name}.part"));
+                let spec = build_pg_dump_spec_formatted(
+                    bin.clone(),
+                    conn.url.expose(),
+                    &part_path,
+                    conn.pg_format,
+                    conn.pg_jobs,
+                    timeout,
+                )?;
+                run_log.push(format!("Running pg_dump (format={:?})", conn.pg_format));
                 let out = self.runner.run(spec).await?;
+                if !out.stderr_tail.trim().is_empty() {
+                    run_log.push(format!("pg_dump stderr: {}", out.stderr_tail.trim()));
+                }
                 if !out.success {
-                    let _ = fs::remove_file(&part_path);
+                    cleanup_path(&part_path);
                     return Err(BackupError::ProcessFailed(non_empty_err(
                         out.stderr_tail,
                         "pg_dump failed",
@@ -224,24 +330,86 @@ impl DefaultBackupService {
                 }
                 let size = path_size(&part_path);
                 if size == 0 {
-                    let _ = fs::remove_file(&part_path);
+                    cleanup_path(&part_path);
                     return Err(BackupError::ProcessFailed(
-                        "pg_dump exited 0 but produced an empty 0-byte file".to_string(),
+                        "pg_dump exited 0 but produced an empty 0-byte artifact".to_string(),
                     ));
                 }
-                if let Ok(f) = fs::File::open(&part_path) {
-                    let _ = f.sync_all();
+
+                // Optional globals-only dump (`pg_dumpall --globals-only`).
+                let mut globals_file_name = None;
+                if conn.include_globals {
+                    if let Some(globals_bin) = sibling_pg_tool(&bin, "pg_dumpall") {
+                        let g_name = format!("{base_name}.globals.sql");
+                        let globals_part = target_dir.join(format!("{g_name}.part"));
+                        let globals_full = target_dir.join(&g_name);
+                        let g_spec = build_pg_dumpall_globals_spec(
+                            globals_bin,
+                            conn.url.expose(),
+                            &globals_part,
+                            timeout,
+                        )?;
+                        let g_out = self.runner.run(g_spec).await?;
+                        if !g_out.stderr_tail.trim().is_empty() {
+                            run_log
+                                .push(format!("pg_dumpall stderr: {}", g_out.stderr_tail.trim()));
+                        }
+                        if !g_out.success {
+                            cleanup_path(&globals_part);
+                            cleanup_path(&part_path);
+                            return Err(BackupError::ProcessFailed(non_empty_err(
+                                g_out.stderr_tail,
+                                "pg_dumpall --globals-only failed",
+                            )));
+                        }
+                        fs::rename(&globals_part, &globals_full)?;
+                        run_log.push(format!("Saved cluster globals: {g_name}"));
+                        globals_file_name = Some(g_name);
+                    } else {
+                        run_log.push(
+                            "WARN: pg_dumpall not found next to pg_dump; skipping globals dump"
+                                .into(),
+                        );
+                    }
                 }
-                fs::rename(&part_path, &full_path)?;
-                let rel_path = format!("{group_slug}/{date_folder}/{file_name}");
-                Ok((rel_path, size))
+
+                // Structural post-backup verification.
+                let verified = match conn.pg_format {
+                    PgBackupFormat::Custom | PgBackupFormat::Directory => {
+                        if let Some(pg_restore_bin) = sibling_pg_tool(&bin, "pg_restore") {
+                            let v_spec =
+                                build_pg_restore_verify_spec(pg_restore_bin, &part_path, timeout);
+                            let v_out = self.runner.run(v_spec).await?;
+                            if !v_out.success {
+                                cleanup_path(&part_path);
+                                return Err(BackupError::ProcessFailed(non_empty_err(
+                                    v_out.stderr_tail,
+                                    "Post-backup pg_restore --list verification failed",
+                                )));
+                            }
+                            run_log
+                                .push("Verified archive structure with pg_restore --list".into());
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    PgBackupFormat::PlainSql => size > 0,
+                };
+
+                (
+                    part_path,
+                    artifact_name,
+                    is_dir,
+                    verified,
+                    globals_file_name,
+                )
             }
             DbKind::Mongodb => {
                 let bin = tool_status
                     .mongodump
                     .ok_or(BackupError::ToolMissing { tool: "mongodump" })?;
                 let part_dir = target_dir.join(format!("{base_name}.part"));
-                let full_dir = target_dir.join(&base_name);
                 let yaml_cfg = format!("uri: \"{}\"\n", escape_yaml(conn.url.expose()));
                 let cfg_file = TempSecretFile::create(
                     self.store.data_dir(),
@@ -257,6 +425,7 @@ impl DefaultBackupService {
                     &part_dir,
                     timeout,
                 );
+                run_log.push("Running mongodump".into());
                 let mut out = self.runner.run(spec).await?;
                 if !out.success && is_config_flag_unsupported(&out.stderr_tail) {
                     tracing::warn!("mongodump rejected --config; retrying with --uri fallback");
@@ -265,9 +434,12 @@ impl DefaultBackupService {
                     out = self.runner.run(fallback).await?;
                 }
                 drop(cfg_file);
+                if !out.stderr_tail.trim().is_empty() {
+                    run_log.push(format!("mongodump stderr: {}", out.stderr_tail.trim()));
+                }
 
                 if !out.success {
-                    let _ = fs::remove_dir_all(&part_dir);
+                    cleanup_path(&part_dir);
                     return Err(BackupError::ProcessFailed(non_empty_err(
                         out.stderr_tail,
                         "mongodump failed",
@@ -275,17 +447,144 @@ impl DefaultBackupService {
                 }
                 let size = path_size(&part_dir);
                 if size == 0 {
-                    let _ = fs::remove_dir_all(&part_dir);
+                    cleanup_path(&part_dir);
                     return Err(BackupError::ProcessFailed(
                         "mongodump exited 0 but produced an empty dump directory".to_string(),
                     ));
                 }
-                fs::rename(&part_dir, &full_dir)?;
-                let rel_path = format!("{group_slug}/{date_folder}/{base_name}");
-                Ok((rel_path, size))
+                (part_dir, base_name.clone(), true, true, None)
             }
+        };
+
+        // Optional encryption-at-rest (CBENC1) and/or gzip compression.
+        let (final_full_path, final_name, encrypted, compressed) = if settings.encrypt_at_rest {
+            let vault = default_secret_vault(self.store.data_dir());
+            let (master_key, _recovery) = get_or_init_master_key(vault.as_ref())
+                .map_err(|e| BackupError::Validation(format!("Key vault error: {e}")))?;
+            let enc_name = format!("{raw_name}.cbenc");
+            let enc_part = target_dir.join(format!("{enc_name}.part"));
+            let enc_full = target_dir.join(&enc_name);
+            let res = if is_dir {
+                pack_dir_to_cbenc(&raw_path, &enc_part, &master_key, settings.compress_backups)
+            } else {
+                encrypt_file_to_cbenc(&raw_path, &enc_part, &master_key, settings.compress_backups)
+            };
+            cleanup_path(&raw_path);
+            res.map_err(|e| {
+                cleanup_path(&enc_part);
+                BackupError::Validation(format!("Encryption failed: {e}"))
+            })?;
+            if let Ok(f) = fs::File::open(&enc_part) {
+                let _ = f.sync_all();
+            }
+            fs::rename(&enc_part, &enc_full)?;
+            run_log.push(format!("Encrypted snapshot -> {enc_name}"));
+            (enc_full, enc_name, true, settings.compress_backups)
+        } else if settings.compress_backups
+            && !is_dir
+            && conn.db_type == DbKind::Postgres
+            && conn.pg_format == PgBackupFormat::PlainSql
+        {
+            let gz_name = format!("{raw_name}.gz");
+            let gz_part = target_dir.join(format!("{gz_name}.part"));
+            let gz_full = target_dir.join(&gz_name);
+            gzip_file(&raw_path, &gz_part).map_err(|e| {
+                cleanup_path(&raw_path);
+                cleanup_path(&gz_part);
+                BackupError::Io(e)
+            })?;
+            cleanup_path(&raw_path);
+            if let Ok(f) = fs::File::open(&gz_part) {
+                let _ = f.sync_all();
+            }
+            fs::rename(&gz_part, &gz_full)?;
+            run_log.push(format!("Compressed snapshot -> {gz_name}"));
+            (gz_full, gz_name, false, true)
+        } else {
+            let full_path = target_dir.join(&raw_name);
+            if !is_dir && let Ok(f) = fs::File::open(&raw_path) {
+                let _ = f.sync_all();
+            }
+            fs::rename(&raw_path, &full_path)?;
+            (full_path, raw_name, false, false)
+        };
+
+        let size = path_size(&final_full_path);
+        let rel_path = format!("{group_slug}/{date_folder}/{final_name}");
+
+        // Write SHA-256 integrity manifest sidecar.
+        let sha256 = compute_path_sha256(&final_full_path)?;
+        let format_label = match conn.db_type {
+            DbKind::Postgres => match conn.pg_format {
+                PgBackupFormat::PlainSql => "plain_sql",
+                PgBackupFormat::Custom => "custom",
+                PgBackupFormat::Directory => "directory",
+            },
+            DbKind::Mongodb => "bson",
+        };
+        let manifest = BackupManifest {
+            version: 1,
+            db_type: conn.db_type,
+            format: format_label.to_string(),
+            sha256,
+            size_bytes: size,
+            encrypted,
+            compressed,
+            tool_version: match conn.db_type {
+                DbKind::Postgres => tool_status.versions.pg_dump.clone(),
+                DbKind::Mongodb => tool_status.versions.mongodump.clone(),
+            },
+            globals_file,
+            created_at: crate::store::local_timestamp(),
+            verified,
+        };
+        if let Err(err) = write_manifest(&final_full_path, &manifest) {
+            return Err(BackupError::Validation(format!(
+                "Failed to write integrity manifest: {err}"
+            )));
         }
+
+        // Optional offsite S3 upload.
+        if settings.s3.enabled && final_full_path.is_file() {
+            let vault = default_secret_vault(self.store.data_dir());
+            let secret_key = vault
+                .get_secret("s3_secret_key")
+                .map_err(|e| BackupError::Validation(format!("Vault error reading S3 key: {e}")))?
+                .unwrap_or_default();
+            run_log.push(format!("Uploading to S3 bucket '{}'", settings.s3.bucket));
+            offsite::upload_file_to_s3(&settings.s3, &secret_key, &final_full_path, &rel_path)
+                .await
+                .map_err(|e| BackupError::Validation(format!("Offsite S3 upload failed: {e}")))?;
+            let manifest_file = manifest_path_for(&final_full_path);
+            if manifest_file.is_file() {
+                let manifest_rel = format!("{rel_path}.manifest.json");
+                let _ = offsite::upload_file_to_s3(
+                    &settings.s3,
+                    &secret_key,
+                    &manifest_file,
+                    &manifest_rel,
+                )
+                .await;
+            }
+            run_log.push("Offsite S3 upload completed".into());
+        }
+
+        Ok(BackupOutcome {
+            rel_path,
+            size,
+            encrypted,
+            compressed,
+            verified,
+        })
     }
+}
+
+struct BackupOutcome {
+    rel_path: String,
+    size: u64,
+    encrypted: bool,
+    compressed: bool,
+    verified: bool,
 }
 
 impl BackupService for DefaultBackupService {
@@ -408,25 +707,94 @@ impl BackupService for DefaultBackupService {
                 }
             };
 
+            // Verify integrity manifest sidecar if present before restoring.
+            verify_manifest_if_present(&disk_path).map_err(|e| {
+                BackupError::Validation(format!("Manifest verification failed: {e}"))
+            })?;
+
+            // Decrypt/decompress into a temporary staging path if needed (cleaned up on drop).
+            let _temp_restore_guard = TempRestoreCleanup::new(self.store.data_dir().join(format!(
+                "tmp_restore_{backup_id}_{}",
+                Local::now().timestamp_millis()
+            )));
+            let restore_path = if entry.encrypted
+                || disk_path.extension().and_then(|e| e.to_str()) == Some("cbenc")
+            {
+                let vault = default_secret_vault(self.store.data_dir());
+                let (master_key, _recovery) = get_or_init_master_key(vault.as_ref())
+                    .map_err(|e| BackupError::Validation(format!("Key vault error: {e}")))?;
+                fs::create_dir_all(&_temp_restore_guard.dir)?;
+                let is_dir_dump = entry.db_type == DbKind::Mongodb
+                    || (!entry.file_path.contains(".sql") && !entry.file_path.contains(".dump"));
+                if is_dir_dump {
+                    let out_dir = _temp_restore_guard.dir.join("dump");
+                    unpack_cbenc_to_dir(&disk_path, &out_dir, &master_key)
+                        .map_err(|e| BackupError::Validation(format!("Decryption failed: {e}")))?;
+                    out_dir
+                } else {
+                    let ext = if entry.file_path.contains(".dump") {
+                        "dump"
+                    } else {
+                        "sql"
+                    };
+                    let out_file = _temp_restore_guard.dir.join(format!("restore.{ext}"));
+                    decrypt_cbenc_to_file(&disk_path, &out_file, &master_key)
+                        .map_err(|e| BackupError::Validation(format!("Decryption failed: {e}")))?;
+                    out_file
+                }
+            } else if disk_path.extension().and_then(|e| e.to_str()) == Some("gz") {
+                fs::create_dir_all(&_temp_restore_guard.dir)?;
+                let out_file = _temp_restore_guard.dir.join("restore.sql");
+                gunzip_file(&disk_path, &out_file)?;
+                out_file
+            } else {
+                disk_path.clone()
+            };
+
             let tool_status = self.tools.status().await;
 
             match entry.db_type {
                 DbKind::Postgres => {
-                    let bin = tool_status
-                        .psql
-                        .ok_or(BackupError::ToolMissing { tool: "psql" })?;
-                    let spec = build_psql_restore_spec(
-                        bin,
-                        target_url.expose(),
-                        &disk_path,
-                        BACKUP_TIMEOUT,
-                    )?;
-                    let out = self.runner.run(spec).await?;
-                    if !out.success {
-                        return Err(BackupError::ProcessFailed(non_empty_err(
-                            out.stderr_tail,
-                            "psql restore failed",
-                        )));
+                    let is_archive = restore_path.is_dir()
+                        || restore_path.extension().and_then(|e| e.to_str()) == Some("dump");
+                    if is_archive {
+                        let pg_dump_bin = tool_status
+                            .pg_dump
+                            .or(tool_status.psql)
+                            .ok_or(BackupError::ToolMissing { tool: "pg_restore" })?;
+                        let bin = sibling_pg_tool(&pg_dump_bin, "pg_restore")
+                            .ok_or(BackupError::ToolMissing { tool: "pg_restore" })?;
+                        let spec = build_pg_restore_spec(
+                            bin,
+                            target_url.expose(),
+                            &restore_path,
+                            None,
+                            BACKUP_TIMEOUT,
+                        )?;
+                        let out = self.runner.run(spec).await?;
+                        if !out.success {
+                            return Err(BackupError::ProcessFailed(non_empty_err(
+                                out.stderr_tail,
+                                "pg_restore failed",
+                            )));
+                        }
+                    } else {
+                        let bin = tool_status
+                            .psql
+                            .ok_or(BackupError::ToolMissing { tool: "psql" })?;
+                        let spec = build_psql_restore_spec(
+                            bin,
+                            target_url.expose(),
+                            &restore_path,
+                            BACKUP_TIMEOUT,
+                        )?;
+                        let out = self.runner.run(spec).await?;
+                        if !out.success {
+                            return Err(BackupError::ProcessFailed(non_empty_err(
+                                out.stderr_tail,
+                                "psql restore failed",
+                            )));
+                        }
                     }
                 }
                 DbKind::Mongodb => {
@@ -445,7 +813,7 @@ impl BackupService for DefaultBackupService {
                         bin.clone(),
                         Some(cfg_file.path()),
                         target_url.expose(),
-                        &disk_path,
+                        &restore_path,
                         is_same_db,
                         BACKUP_TIMEOUT,
                     );
@@ -455,7 +823,7 @@ impl BackupService for DefaultBackupService {
                             bin,
                             None,
                             target_url.expose(),
-                            &disk_path,
+                            &restore_path,
                             is_same_db,
                             BACKUP_TIMEOUT,
                         );
@@ -564,6 +932,10 @@ impl BackupService for DefaultBackupService {
                     fs::remove_file(&safe_path)?;
                 }
             }
+            let manifest = manifest_path_for(&safe_path);
+            if manifest.exists() {
+                let _ = fs::remove_file(&manifest);
+            }
         }
 
         self.backup_repo.delete(backup_id)?;
@@ -607,7 +979,96 @@ fn failed_placeholder(conn: &Connection, msg: String) -> BackupEntry {
         status: BackupStatus::Failed,
         error_msg: Some(msg),
         created_at: crate::store::local_timestamp(),
+        encrypted: false,
+        compressed: false,
+        verified: false,
+        log_file: None,
         missing_on_disk: false,
+    }
+}
+
+struct TempRestoreCleanup {
+    dir: PathBuf,
+}
+
+impl TempRestoreCleanup {
+    fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+}
+
+impl Drop for TempRestoreCleanup {
+    fn drop(&mut self) {
+        if self.dir.exists() {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+fn cleanup_path(path: &Path) {
+    if path.is_dir() {
+        let _ = fs::remove_dir_all(path);
+    } else if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn gzip_file(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    let mut input = fs::File::open(src)?;
+    let out_file = fs::File::create(dst)?;
+    let mut encoder = GzEncoder::new(out_file, Compression::default());
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        encoder.write_all(&buf[..n])?;
+    }
+    encoder.finish()?;
+    Ok(())
+}
+
+fn gunzip_file(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    let input = fs::File::open(src)?;
+    let mut decoder = GzDecoder::new(input);
+    let mut out_file = fs::File::create(dst)?;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = decoder.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out_file.write_all(&buf[..n])?;
+    }
+    out_file.flush()?;
+    Ok(())
+}
+
+fn sibling_pg_tool(pg_bin: &Path, tool_name: &str) -> Option<PathBuf> {
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let candidate_name = format!("{tool_name}{ext}");
+    if let Some(parent) = pg_bin.parent() {
+        let p = parent.join(&candidate_name);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn write_run_log(data_dir: &Path, conn_id: u64, lines: &[String]) -> Option<String> {
+    let logs_dir = data_dir.join("logs");
+    if fs::create_dir_all(&logs_dir).is_err() {
+        return None;
+    }
+    let name = format!("run_{conn_id}_{}.log", Local::now().format("%Y%m%d_%H%M%S"));
+    let full = logs_dir.join(&name);
+    let body = lines.join("\n") + "\n";
+    if fs::write(&full, body).is_ok() {
+        Some(name)
+    } else {
+        None
     }
 }
 
@@ -684,6 +1145,9 @@ mod tests {
                 notes: "".into(),
                 retention: None,
                 backup_timeout_secs: None,
+                pg_format: Default::default(),
+                pg_jobs: None,
+                include_globals: false,
             })
             .expect("conn");
 

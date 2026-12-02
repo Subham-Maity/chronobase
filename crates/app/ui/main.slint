@@ -1,5 +1,6 @@
 // ChronoBase MainWindow — Native Slint UI ("Strata" Stone-Glass Design)
 
+import { ScrollView } from "std-widgets.slint";
 import { Palette, Type, Space } from "./theme.slint";
 import { Icons, Icon, BrandMark } from "./icons.slint";
 import { NavItem, ToolPill } from "./components/nav_item.slint";
@@ -150,6 +151,39 @@ export component MainWindow inherits Window {
     in-out property <string> conn-form-type: "postgres";
     in-out property <string> conn-form-url: "";
     in-out property <string> conn-form-notes: "";
+    in-out property <string> conn-form-pg-format: "plain_sql";
+    in-out property <bool> conn-form-include-globals: false;
+    in-out property <bool> conn-test-busy: false;
+    in-out property <string> conn-test-result: "";
+    in-out property <bool> conn-test-ok: false;
+
+    // Least-privilege SQL Modal
+    in-out property <bool> lp-modal-open: false;
+    in-out property <string> lp-script-text: "";
+
+    // Backup Run Log Modal
+    in-out property <bool> log-modal-open: false;
+    in-out property <string> log-modal-title: "";
+    in-out property <string> log-modal-body: "";
+
+    // Security, Offsite S3, Alerts & OS Service state
+    in-out property <bool> sec-encrypt: false;
+    in-out property <bool> sec-compress: false;
+    in-out property <string> sec-min-disk-mb: "256";
+    in-out property <bool> s3-enabled: false;
+    in-out property <string> s3-endpoint: "";
+    in-out property <string> s3-bucket: "";
+    in-out property <string> s3-region: "us-east-1";
+    in-out property <string> s3-prefix: "chronobase";
+    in-out property <string> s3-access-key: "";
+    in-out property <string> s3-secret-key: "";
+    in-out property <string> alert-webhook-url: "";
+    in-out property <string> alert-slack-url: "";
+    in-out property <string> alert-discord-url: "";
+    in-out property <string> alert-telegram-token: "";
+    in-out property <string> alert-telegram-chat-id: "";
+    in-out property <string> alert-heartbeat-url: "";
+    in-out property <bool> service-installed: false;
 
     // Schedule Modal state
     in-out property <bool> sched-modal-open: false;
@@ -168,6 +202,7 @@ export component MainWindow inherits Window {
     in-out property <bool> restore-has-original: false;
     in-out property <string> restore-mode: "same";
     in-out property <string> restore-other-url: "";
+    in-out property <string> restore-confirm-input: "";
     in-out property <bool> restore-busy: false;
 
     // Danger Modals state
@@ -195,7 +230,9 @@ export component MainWindow inherits Window {
     callback backup-one-entry(string, int);
     callback open-add-connection();
     callback edit-one-entry(string, int);
-    callback save-connection(int, string, string, string, string, string, bool, string, string);
+    callback save-connection(int, string, string, string, string, string, bool, string, string, string, bool);
+    callback test-connection(string, string);
+    callback show-least-privilege(string, string);
     callback request-wipe-connection(int);
     callback delete-one-entry(string, int);
 
@@ -205,6 +242,7 @@ export component MainWindow inherits Window {
     callback toggle-bk-grouped-view(bool);
     callback reveal-backup(int);
     callback open-restore-modal(int);
+    callback open-backup-log(int);
     callback submit-restore(int, string, string);
     callback request-delete-backup(int);
 
@@ -218,6 +256,10 @@ export component MainWindow inherits Window {
     callback request-run-retention();
 
     callback recheck-tools();
+    callback save-security-offsite();
+    callback save-alerts();
+    callback install-service();
+    callback uninstall-service();
     callback check-releases(bool);
     callback install-release(string);
 
@@ -585,6 +627,7 @@ export component MainWindow inherits Window {
                 toggle-grouped-view(on) => { root.toggle-bk-grouped-view(on); }
                 reveal-backup(id) => { root.reveal-backup(id); }
                 open-restore(id) => { root.open-restore-modal(id); }
+                open-backup-log(id) => { root.open-backup-log(id); }
                 delete-backup(id) => { root.request-delete-backup(id); }
             }
 
@@ -626,8 +669,29 @@ export component MainWindow inherits Window {
                 mongo-ready: root.mongo-ready;
                 mongo-status-text: root.mongo-path-text;
                 recheck-busy: root.recheck-busy;
+                sec-encrypt <=> root.sec-encrypt;
+                sec-compress <=> root.sec-compress;
+                sec-min-disk-mb <=> root.sec-min-disk-mb;
+                s3-enabled <=> root.s3-enabled;
+                s3-endpoint <=> root.s3-endpoint;
+                s3-bucket <=> root.s3-bucket;
+                s3-region <=> root.s3-region;
+                s3-prefix <=> root.s3-prefix;
+                s3-access-key <=> root.s3-access-key;
+                s3-secret-key <=> root.s3-secret-key;
+                alert-webhook-url <=> root.alert-webhook-url;
+                alert-slack-url <=> root.alert-slack-url;
+                alert-discord-url <=> root.alert-discord-url;
+                alert-telegram-token <=> root.alert-telegram-token;
+                alert-telegram-chat-id <=> root.alert-telegram-chat-id;
+                alert-heartbeat-url <=> root.alert-heartbeat-url;
+                service-installed: root.service-installed;
                 open-guide => { root.open-page-guide("setup"); }
                 recheck => { root.recheck-tools(); }
+                save-security-offsite => { root.save-security-offsite(); }
+                save-alerts => { root.save-alerts(); }
+                install-service => { root.install-service(); }
+                uninstall-service => { root.uninstall-service(); }
             }
 
             if active-page == "releases": ReleasesPage {
@@ -734,6 +798,65 @@ export component MainWindow inherits Window {
                     : "mongodb://username:password@host:27017/database  or  mongodb+srv://...";
             }
 
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                GhostButton {
+                    text: conn-test-busy ? "Testing..." : "Test connection";
+                    small: true;
+                    enabled: !conn-test-busy;
+                    clicked => { root.test-connection(conn-form-type, conn-form-url); }
+                }
+                GhostButton {
+                    text: "Least-privilege SQL";
+                    small: true;
+                    clicked => { root.show-least-privilege(conn-form-type, conn-form-url); }
+                }
+            }
+
+            if conn-test-result != "": Text {
+                text: conn-test-result;
+                font-family: Palette.font-ui;
+                font-size: Type.min-label;
+                color: conn-test-ok ? Palette.ok : Palette.bad;
+                wrap: word-wrap;
+            }
+
+            if conn-form-type == "postgres": VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: "PostgreSQL dump format";
+                    font-family: Palette.font-ui;
+                    font-size: Type.secondary;
+                    font-weight: 500;
+                    color: Palette.ink-2;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Chip {
+                        text: "Plain SQL";
+                        selected: conn-form-pg-format == "plain_sql";
+                        clicked => { conn-form-pg-format = "plain_sql"; }
+                    }
+                    Chip {
+                        text: "Custom (-Fc)";
+                        selected: conn-form-pg-format == "custom";
+                        clicked => { conn-form-pg-format = "custom"; }
+                    }
+                    Chip {
+                        text: "Directory (-Fd)";
+                        selected: conn-form-pg-format == "directory";
+                        clicked => { conn-form-pg-format = "directory"; }
+                    }
+                    Chip {
+                        text: "Globals";
+                        selected: conn-form-include-globals;
+                        clicked => { conn-form-include-globals = !conn-form-include-globals; }
+                    }
+                }
+            }
+
             FormField {
                 label: "Notes (optional)";
                 value <=> conn-form-notes;
@@ -804,7 +927,9 @@ export component MainWindow inherits Window {
                             conn-form-notes,
                             conn-form-ret-custom,
                             conn-form-ret-keep-last,
-                            conn-form-ret-max-age
+                            conn-form-ret-max-age,
+                            conn-form-pg-format,
+                            conn-form-include-globals
                         );
                     }
                 }
@@ -1034,6 +1159,11 @@ export component MainWindow inherits Window {
                     mono: true;
                     read-only: true;
                 }
+                FormField {
+                    label: "Type '" + restore-info-db + "' to confirm overwrite";
+                    value <=> restore-confirm-input;
+                    placeholder: restore-info-db;
+                }
             }
 
             if restore-mode == "other": VerticalLayout {
@@ -1089,7 +1219,7 @@ export component MainWindow inherits Window {
                 }
                 if restore-mode == "same": DangerConfirmButton {
                     text: restore-busy ? "Restoring..." : "Overwrite & restore";
-                    enabled: !restore-busy && restore-has-original;
+                    enabled: !restore-busy && restore-has-original && restore-confirm-input == restore-info-db;
                     clicked => { root.submit-restore(restore-backup-id, "same", ""); }
                 }
                 if restore-mode == "other": PrimaryButton {
@@ -1576,6 +1706,90 @@ export component MainWindow inherits Window {
                         a11y-label: "Dismiss update notice";
                         clicked => { update-popup-dismissed = true; }
                     }
+                }
+            }
+        }
+    }
+
+    // ── Least-Privilege SQL Modal ──
+    ModalOverlay {
+        open: lp-modal-open;
+        modal-width: 560px;
+        backdrop-clicked => { lp-modal-open = false; }
+
+        VerticalLayout {
+            spacing: 12px;
+            alignment: start;
+            Text {
+                text: "Least-Privilege Backup User Script";
+                font-family: Palette.font-ui;
+                font-size: Type.section;
+                font-weight: 700;
+                color: Palette.ink-1;
+            }
+            Rectangle {
+                height: 240px;
+                border-radius: Palette.r-sm;
+                background: Palette.input-bg;
+                border-width: 1px;
+                border-color: Palette.line;
+                ScrollView {
+                    Text {
+                        text: lp-script-text;
+                        font-family: Palette.font-mono;
+                        font-size: Type.min-label;
+                        color: Palette.ink-1;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                PrimaryButton {
+                    text: "Close";
+                    clicked => { lp-modal-open = false; }
+                }
+            }
+        }
+    }
+
+    // ── Backup Run Log Modal ──
+    ModalOverlay {
+        open: log-modal-open;
+        modal-width: 600px;
+        backdrop-clicked => { log-modal-open = false; }
+
+        VerticalLayout {
+            spacing: 12px;
+            alignment: start;
+            Text {
+                text: log-modal-title;
+                font-family: Palette.font-ui;
+                font-size: Type.section;
+                font-weight: 700;
+                color: Palette.ink-1;
+            }
+            Rectangle {
+                height: 280px;
+                border-radius: Palette.r-sm;
+                background: Palette.input-bg;
+                border-width: 1px;
+                border-color: Palette.line;
+                ScrollView {
+                    Text {
+                        text: log-modal-body;
+                        font-family: Palette.font-mono;
+                        font-size: Type.min-label;
+                        color: Palette.ink-1;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                PrimaryButton {
+                    text: "Close";
+                    clicked => { log-modal-open = false; }
                 }
             }
         }

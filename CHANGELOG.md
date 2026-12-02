@@ -5,6 +5,18 @@ All notable changes to ChronoBase will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-03
+
+### Added
+- **Encryption at Rest (`CBENC1`) & OS Key Vault:** Optional chunked `XChaCha20-Poly1305` encryption-at-rest for backups (with optional `flate2` gzip compression), OS keyring integration (Windows Credential Manager, macOS Keychain, Linux `secret-tool`, or `0600` sealed vault fallback), and one-time recovery key generation.
+- **Integrity Manifests & Structural Verification:** Every backup writes a `<artifact>.manifest.json` SHA-256 checksum sidecar verified automatically before restore. Custom (`-Fc`) and Directory (`-Fd`) PostgreSQL backups are structurally verified with `pg_restore --list`.
+- **PostgreSQL Dump Formats & Cluster Globals:** Per-connection `pg_format` selector (`Plain SQL`, `Custom -Fc`, `Directory -Fd`) and `pg_dumpall --globals-only` toggle for roles/tablespaces.
+- **Offsite S3-Compatible Storage:** Pure-Rust AWS SigV4 S3 upload support (AWS S3, Cloudflare R2, Backblaze B2, MinIO) with vault-protected secret keys.
+- **Failure Alerts & Dead-Man's Switch Heartbeat:** Outbound notifications on scheduled backup failures via Generic Webhook, Slack, Discord, and Telegram Bot API, plus dead-man's switch heartbeat pings on success.
+- **Safety & Reliability Guards:** Disk-space preflight check (`min_free_disk_mb`), OS sleep-inhibitor guard during active dumps, typed database-name confirmation lock on destructive `SameDatabase` restores, and per-run backup log capture (`logs/run_*.log` + in-app **Log** viewer).
+- **Connection Pre-Flight & Least-Privilege Helper:** In-modal **Test connection** button with actionable error hints and a **Least-privilege SQL** role script generator.
+- **Native Headless OS Service:** Manage unattended background execution via `chronobase service install | uninstall | status` or the **Setup** tab (Windows Task Scheduler, macOS `launchd`, Linux `systemd --user`).
+
 ## [0.6.0] - 2026-12-02
 
 ### Added

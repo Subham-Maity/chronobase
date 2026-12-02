@@ -14,12 +14,14 @@ use thiserror::Error;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
+use crate::alerts::AlertConfig;
 use crate::backup::{BackupEntry, BackupStatus};
 use crate::bridge::VpsPeer;
 use crate::connection::Connection;
 use crate::constant::{
     BACKUPS_DIR_NAME, CURRENT_SCHEMA_VERSION, DATA_FILE_NAME, LOCK_FILE_NAME, STORE_FLUSH_DEBOUNCE,
 };
+use crate::offsite::S3Config;
 use crate::platform;
 use crate::retention::{CleanupFrequency, RetentionPolicy};
 use crate::schedule::Schedule;
@@ -84,8 +86,12 @@ fn default_v1_schema_version() -> u32 {
     1
 }
 
-/// User-configurable desktop background, startup, and backup retention preferences.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_min_free_disk_mb() -> u64 {
+    256
+}
+
+/// User-configurable desktop background, startup, backup retention, security, offsite, and alert preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     /// When `true`, closing the main window hides it to the system tray so cron schedules keep running.
     #[serde(default)]
@@ -102,6 +108,38 @@ pub struct AppSettings {
     /// Timestamp of the last completed global retention cleanup (`YYYY-MM-DD HH:MM:SS`).
     #[serde(default)]
     pub last_cleanup: Option<String>,
+    /// Encrypt backup artifacts at rest (`CBENC1` envelope `XChaCha20-Poly1305`).
+    #[serde(default)]
+    pub encrypt_at_rest: bool,
+    /// Gzip-compress encrypted/archived snapshots.
+    #[serde(default)]
+    pub compress_backups: bool,
+    /// Minimum free disk space (MB) required before starting a backup (default `256` MB).
+    #[serde(default = "default_min_free_disk_mb")]
+    pub min_free_disk_mb: u64,
+    /// Optional S3-compatible offsite destination.
+    #[serde(default)]
+    pub s3: S3Config,
+    /// Outbound failure/success alert and dead-man's switch heartbeat configuration.
+    #[serde(default)]
+    pub alerts: AlertConfig,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            run_in_background: false,
+            run_on_startup: false,
+            retention: RetentionPolicy::default(),
+            cleanup_frequency: CleanupFrequency::default(),
+            last_cleanup: None,
+            encrypt_at_rest: false,
+            compress_backups: false,
+            min_free_disk_mb: default_min_free_disk_mb(),
+            s3: S3Config::default(),
+            alerts: AlertConfig::default(),
+        }
+    }
 }
 
 /// Root persisted state matching ChronoBase v1's `chronobase-data.json`.

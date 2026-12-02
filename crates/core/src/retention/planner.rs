@@ -191,6 +191,10 @@ mod tests {
             status,
             error_msg: None,
             created_at: created_at.into(),
+            encrypted: false,
+            compressed: false,
+            verified: false,
+            log_file: None,
             missing_on_disk: false,
         }
     }

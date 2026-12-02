@@ -23,6 +23,9 @@ export struct BackupRow {
     size-text: string,
     when-text: string,
     exact-time: string,
+    encrypted: bool,
+    verified: bool,
+    has-log: bool,
 }
 
 export component BackupsPage inherits VerticalLayout {
@@ -43,6 +46,7 @@ export component BackupsPage inherits VerticalLayout {
     callback toggle-grouped-view(bool);
     callback reveal-backup(int);
     callback open-restore(int);
+    callback open-backup-log(int);
     callback delete-backup(int);
 
     property <bool> compact: root.width < 820px;
@@ -321,6 +325,16 @@ export component BackupsPage inherits VerticalLayout {
                                             small: true;
                                             a11y-label: "Restore snapshot for " + row.connection-name;
                                             clicked => { root.open-restore(row.id); }
+                                        }
+                                    }
+
+                                    if row.has-log: VerticalLayout {
+                                        alignment: center;
+                                        GhostButton {
+                                            text: "Log";
+                                            small: true;
+                                            a11y-label: "View run log for " + row.connection-name;
+                                            clicked => { root.open-backup-log(row.id); }
                                         }
                                     }
 

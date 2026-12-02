@@ -3,15 +3,18 @@
 //! This crate is completely UI-free so it can be shared between the native Slint
 //! desktop application, the headless scheduler daemon, and the CLI.
 
+pub mod alerts;
 pub mod backup;
 pub mod bridge;
 pub mod connection;
 pub mod constant;
 pub mod error;
+pub mod offsite;
 pub mod platform;
 pub mod retention;
 pub mod schedule;
 pub mod secret;
+pub mod security;
 pub mod slug;
 pub mod store;
 pub mod system;

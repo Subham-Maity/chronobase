@@ -444,6 +444,326 @@ pub fn resolve_data_dir(cli_override: Option<&Path>) -> io::Result<PathBuf> {
     std::env::current_dir()
 }
 
+/// RAII guard preventing OS sleep/hibernate during active database dumps and offsite uploads.
+pub struct SleepInhibitorGuard {
+    #[cfg(target_os = "macos")]
+    child: Option<std::process::Child>,
+    #[cfg(not(target_os = "macos"))]
+    _marker: (),
+}
+
+impl SleepInhibitorGuard {
+    /// Acquires an OS sleep-prevention assertion until dropped.
+    pub fn acquire() -> Self {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Power::{
+                ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+            };
+            unsafe {
+                SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+            }
+            Self { _marker: () }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let pid = std::process::id().to_string();
+            let child = std::process::Command::new("/usr/bin/caffeinate")
+                .args(["-i", "-w", &pid])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok();
+            Self { child }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            Self { _marker: () }
+        }
+    }
+}
+
+impl Drop for SleepInhibitorGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Power::{ES_CONTINUOUS, SetThreadExecutionState};
+            unsafe {
+                SetThreadExecutionState(ES_CONTINUOUS);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(ref mut c) = self.child {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+}
+
+/// Returns available free disk space in bytes for the filesystem containing `path`.
+pub fn available_disk_bytes(path: &Path) -> Option<u64> {
+    let target = if path.exists() {
+        path.to_path_buf()
+    } else {
+        path.parent()?.to_path_buf()
+    };
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = target
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_bytes_available: u64 = 0;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_bytes_available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            Some(free_bytes_available)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let out = std::process::Command::new("df")
+            .arg("-Pk")
+            .arg(&target)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().nth(1)?;
+        let avail_kb: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+        Some(avail_kb.saturating_mul(1024))
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = target;
+        None
+    }
+}
+
+/// Installs ChronoBase `--headless` as a native OS background service (`schtasks` / `launchd` / `systemd --user`).
+pub fn install_headless_service(data_dir: &Path) -> io::Result<String> {
+    let exe = std::env::current_exe()?;
+    let exe_str = exe.to_string_lossy().to_string();
+    let dir_str = data_dir.to_string_lossy().to_string();
+
+    #[cfg(windows)]
+    {
+        let cmd = format!("\"{exe_str}\" --headless --data-dir \"{dir_str}\"");
+        let out = std::process::Command::new("schtasks.exe")
+            .args([
+                "/Create",
+                "/F",
+                "/TN",
+                "ChronoBaseHeadless",
+                "/SC",
+                "ONLOGON",
+                "/TR",
+                &cmd,
+            ])
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ));
+        }
+        Ok("Installed Windows Scheduled Task 'ChronoBaseHeadless' (ONLOGON)".to_string())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME not set"))?;
+        let agents_dir = PathBuf::from(home).join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents_dir)?;
+        let plist_path = agents_dir.join("com.chronobase.headless.plist");
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.chronobase.headless</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe_str}</string>
+    <string>--headless</string>
+    <string>--data-dir</string>
+    <string>{dir_str}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+</dict>
+</plist>
+"#
+        );
+        std::fs::write(&plist_path, plist)?;
+        let _ = std::process::Command::new("launchctl")
+            .arg("load")
+            .arg("-w")
+            .arg(&plist_path)
+            .output();
+        Ok(format!("Installed LaunchAgent at {}", plist_path.display()))
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let cfg_root = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .ok_or_else(|| io::Error::other("HOME not set"))?;
+        let unit_dir = cfg_root.join("systemd/user");
+        std::fs::create_dir_all(&unit_dir)?;
+        let unit_path = unit_dir.join("chronobase.service");
+        let unit = format!(
+            "[Unit]\nDescription=ChronoBase Headless Backup Scheduler\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart=\"{exe_str}\" --headless --data-dir \"{dir_str}\"\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
+        );
+        std::fs::write(&unit_path, unit)?;
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .output();
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "enable", "--now", "chronobase.service"])
+            .output();
+        Ok(format!(
+            "Installed systemd user unit at {}",
+            unit_path.display()
+        ))
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Service install not supported on this OS",
+        ))
+    }
+}
+
+/// Uninstalls the native ChronoBase headless service.
+pub fn uninstall_headless_service() -> io::Result<String> {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("schtasks.exe")
+            .args(["/Delete", "/TN", "ChronoBaseHeadless", "/F"])
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ));
+        }
+        Ok("Removed Windows Scheduled Task 'ChronoBaseHeadless'".to_string())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME not set"))?;
+        let plist_path =
+            PathBuf::from(home).join("Library/LaunchAgents/com.chronobase.headless.plist");
+        if plist_path.exists() {
+            let _ = std::process::Command::new("launchctl")
+                .arg("unload")
+                .arg("-w")
+                .arg(&plist_path)
+                .output();
+            std::fs::remove_file(&plist_path)?;
+        }
+        Ok("Removed LaunchAgent com.chronobase.headless".to_string())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "disable", "--now", "chronobase.service"])
+            .output();
+        if let Some(cfg_root) = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        {
+            let unit_path = cfg_root.join("systemd/user/chronobase.service");
+            if unit_path.exists() {
+                std::fs::remove_file(&unit_path)?;
+            }
+        }
+        Ok("Removed systemd user service chronobase.service".to_string())
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Service uninstall not supported on this OS",
+        ))
+    }
+}
+
+/// Reports the status of the native ChronoBase headless service.
+pub fn headless_service_status() -> String {
+    #[cfg(windows)]
+    {
+        match std::process::Command::new("schtasks.exe")
+            .args(["/Query", "/TN", "ChronoBaseHeadless", "/FO", "LIST"])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                "Installed (Windows Task 'ChronoBaseHeadless')".to_string()
+            }
+            _ => "Not installed".to_string(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME")
+            && PathBuf::from(home)
+                .join("Library/LaunchAgents/com.chronobase.headless.plist")
+                .exists()
+        {
+            return "Installed (LaunchAgent com.chronobase.headless)".to_string();
+        }
+        "Not installed".to_string()
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        match std::process::Command::new("systemctl")
+            .args(["--user", "is-active", "chronobase.service"])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                format!(
+                    "Installed (systemd --user: {})",
+                    String::from_utf8_lossy(&out.stdout).trim()
+                )
+            }
+            _ => "Not installed".to_string(),
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        "Unsupported".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

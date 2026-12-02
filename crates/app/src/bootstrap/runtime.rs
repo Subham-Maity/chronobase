@@ -6,11 +6,14 @@ use std::thread::JoinHandle;
 
 use tokio::sync::{mpsc, watch};
 
+use chronobase_core::alerts::AlertConfig;
 use chronobase_core::backup::RestoreTarget;
 use chronobase_core::bridge::{CreateVpsPeerInput, MigrateEndpoint, UpdateVpsPeerInput};
 use chronobase_core::connection::{CreateConnectionInput, DbKind, UpdateConnectionInput};
+use chronobase_core::offsite::S3Config;
 use chronobase_core::retention::{CleanupFrequency, RetentionPolicy};
 use chronobase_core::schedule::{CreateScheduleInput, ScheduleFailureEvent};
+use chronobase_core::secret::Secret;
 use chronobase_core::store::JsonStore;
 
 use crate::bootstrap::AppState;
@@ -99,6 +102,24 @@ pub enum AppCommand {
         db_type: Option<DbKind>,
         status: Option<chronobase_core::backup::BackupStatus>,
     },
+    /// Test a candidate database URL before saving.
+    TestConnection { db_type: DbKind, url: Secret },
+    /// Update encryption, compression, disk preflight, and S3 offsite settings.
+    UpdateSecurityAndOffsite {
+        encrypt_at_rest: bool,
+        compress_backups: bool,
+        min_free_disk_mb: u64,
+        s3: S3Config,
+        s3_secret_key: Option<String>,
+    },
+    /// Update webhook/Slack/Discord/Telegram/heartbeat alert settings.
+    UpdateAlerts { alerts: AlertConfig },
+    /// Read a per-run backup log file for the UI log viewer modal.
+    ReadBackupLog { backup_id: u64 },
+    /// Install native headless OS background service.
+    InstallService,
+    /// Uninstall native headless OS background service.
+    UninstallService,
 }
 
 /// Handle to the dedicated background runtime thread.

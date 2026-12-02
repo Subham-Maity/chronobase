@@ -5,6 +5,30 @@ use serde::{Deserialize, Serialize};
 use crate::retention::RetentionPolicy;
 use crate::secret::Secret;
 
+/// PostgreSQL dump output format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PgBackupFormat {
+    /// Plain SQL script (`psql` restore).
+    #[default]
+    PlainSql,
+    /// PostgreSQL custom archive (`-Fc`, supports parallel `pg_restore` and `--list` verification).
+    Custom,
+    /// PostgreSQL directory archive (`-Fd -j N`, supports parallel dump & restore).
+    Directory,
+}
+
+impl PgBackupFormat {
+    /// Returns `"plain_sql"`, `"custom"`, or `"directory"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PlainSql => "plain_sql",
+            Self::Custom => "custom",
+            Self::Directory => "directory",
+        }
+    }
+}
+
 /// Supported database engines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,6 +82,15 @@ pub struct Connection {
     /// Optional per-connection backup/restore timeout in seconds (`None` = default 3600s).
     #[serde(default)]
     pub backup_timeout_secs: Option<u64>,
+    /// PostgreSQL dump format (`PlainSql`, `Custom` `-Fc`, or `Directory` `-Fd`).
+    #[serde(default)]
+    pub pg_format: PgBackupFormat,
+    /// Parallel worker count for `-Fd` directory dumps/restores (`None` = default).
+    #[serde(default)]
+    pub pg_jobs: Option<u32>,
+    /// Also capture cluster roles/tablespaces via `pg_dumpall --globals-only`.
+    #[serde(default)]
+    pub include_globals: bool,
 }
 
 /// Input payload for creating a new connection.
@@ -77,6 +110,12 @@ pub struct CreateConnectionInput {
     pub retention: Option<RetentionPolicy>,
     /// Optional per-connection timeout in seconds.
     pub backup_timeout_secs: Option<u64>,
+    /// PostgreSQL dump format (`PlainSql`, `Custom`, `Directory`).
+    pub pg_format: PgBackupFormat,
+    /// Optional parallel jobs (`-j`) for `pg_dump -Fd` / `pg_restore`.
+    pub pg_jobs: Option<u32>,
+    /// Also capture cluster roles/tablespaces via `pg_dumpall --globals-only`.
+    pub include_globals: bool,
 }
 
 /// Input payload for updating an existing connection.
@@ -96,4 +135,10 @@ pub struct UpdateConnectionInput {
     pub retention: Option<RetentionPolicy>,
     /// Optional per-connection timeout in seconds.
     pub backup_timeout_secs: Option<u64>,
+    /// PostgreSQL dump format (`PlainSql`, `Custom`, `Directory`).
+    pub pg_format: PgBackupFormat,
+    /// Optional parallel jobs (`-j`) for `pg_dump -Fd` / `pg_restore`.
+    pub pg_jobs: Option<u32>,
+    /// Also capture cluster roles/tablespaces via `pg_dumpall --globals-only`.
+    pub include_globals: bool,
 }

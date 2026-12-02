@@ -28,6 +28,14 @@ pub struct RecordBackupInput {
     pub status: BackupStatus,
     /// Error message when `status == BackupStatus::Failed`.
     pub error_msg: Option<String>,
+    /// Whether this snapshot is encrypted at rest (`CBENC1`).
+    pub encrypted: bool,
+    /// Whether this snapshot is gzip-compressed.
+    pub compressed: bool,
+    /// Whether structural post-backup verification passed.
+    pub verified: bool,
+    /// Relative path to per-run captured log file under `logs/`.
+    pub log_file: Option<String>,
 }
 
 /// Persistence boundary for backup history entries.
@@ -85,6 +93,10 @@ impl BackupRepository for StoreBackupRepository {
                 status: input.status,
                 error_msg: input.error_msg,
                 created_at: local_timestamp(),
+                encrypted: input.encrypted,
+                compressed: input.compressed,
+                verified: input.verified,
+                log_file: input.log_file,
                 missing_on_disk: false,
             };
             d.backups.insert(0, entry.clone());
@@ -161,6 +173,10 @@ mod tests {
                 file_size: 0,
                 status: BackupStatus::Failed,
                 error_msg: Some("boom".into()),
+                encrypted: false,
+                compressed: false,
+                verified: false,
+                log_file: None,
             })
             .expect("record");
         }
@@ -192,6 +208,10 @@ mod tests {
                 file_size: 0,
                 status: BackupStatus::Failed,
                 error_msg: Some("err".into()),
+                encrypted: false,
+                compressed: false,
+                verified: false,
+                log_file: None,
             })
             .expect("record");
         }
@@ -206,6 +226,10 @@ mod tests {
                 file_size: 100,
                 status: BackupStatus::Success,
                 error_msg: None,
+                encrypted: false,
+                compressed: false,
+                verified: false,
+                log_file: None,
             })
             .expect("record");
         }
@@ -247,6 +271,10 @@ mod tests {
                 file_size: 10,
                 status: BackupStatus::Success,
                 error_msg: None,
+                encrypted: false,
+                compressed: false,
+                verified: false,
+                log_file: None,
             })
             .expect("record");
         }

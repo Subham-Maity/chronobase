@@ -45,6 +45,9 @@ enum CliAction {
     Cleanup {
         dry_run: bool,
     },
+    Service {
+        subcommand: String,
+    },
     List,
     Help,
     Version,
@@ -157,6 +160,12 @@ fn parse_args() -> Result<CliArgs, String> {
                 }
             }
             "cleanup" => CliAction::Cleanup { dry_run },
+            "service" => {
+                let sub = positional.get(1).cloned().ok_or_else(|| {
+                    "Usage: chronobase service <install|uninstall|status>".to_string()
+                })?;
+                CliAction::Service { subcommand: sub }
+            }
             other => return Err(format!("Unknown command: {other}")),
         }
     } else {
@@ -201,6 +210,7 @@ fn print_help() {
            backup --all             Run backups for all connections\n  \
            backup --group <name>    Run backups for a specific group\n  \
            cleanup [--dry-run]      Run backup retention cleanup (or preview with --dry-run)\n  \
+           service <action>         Manage native headless OS service (install|uninstall|status)\n  \
            list                     List connections, schedules, and recent backups\n  \
            agent-init               Generate VPS pairing key and chronobase-agent.json (0600)\n  \
            pull <vps-name-or-id>    Pull a verified encrypted backup from a configured VPS peer\n\n\
@@ -691,6 +701,9 @@ fn main() -> ExitCode {
         } => {
             return run_cli_agent(data_dir, bind, allow_ips, allow_urls, allow_any_url);
         }
+        CliAction::Service { subcommand } => {
+            return run_cli_service(&data_dir, &subcommand);
+        }
         _ => {}
     }
 
@@ -713,6 +726,41 @@ fn main() -> ExitCode {
         CliAction::Help
         | CliAction::Version
         | CliAction::AgentInit { .. }
-        | CliAction::Agent { .. } => ExitCode::SUCCESS,
+        | CliAction::Agent { .. }
+        | CliAction::Service { .. } => ExitCode::SUCCESS,
+    }
+}
+
+fn run_cli_service(data_dir: &std::path::Path, subcommand: &str) -> ExitCode {
+    match subcommand {
+        "install" => match platform::install_headless_service(data_dir) {
+            Ok(msg) => {
+                println!("{msg}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Failed to install background service: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        "uninstall" => match platform::uninstall_headless_service() {
+            Ok(msg) => {
+                println!("{msg}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("Failed to uninstall background service: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        "status" => {
+            let status = platform::headless_service_status();
+            println!("ChronoBase headless service: {status}");
+            ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("Unknown service subcommand '{other}'. Use: install | uninstall | status");
+            ExitCode::from(2)
+        }
     }
 }

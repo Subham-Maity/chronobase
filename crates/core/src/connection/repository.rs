@@ -108,6 +108,9 @@ impl ConnectionRepository for StoreConnectionRepository {
                 created_at: local_timestamp(),
                 retention: input.retention,
                 backup_timeout_secs: input.backup_timeout_secs,
+                pg_format: input.pg_format,
+                pg_jobs: input.pg_jobs,
+                include_globals: input.include_globals,
             };
             d.connections.push(conn.clone());
             conn
@@ -133,6 +136,9 @@ impl ConnectionRepository for StoreConnectionRepository {
             existing.notes = input.notes.trim().to_string();
             existing.retention = input.retention;
             existing.backup_timeout_secs = input.backup_timeout_secs;
+            existing.pg_format = input.pg_format;
+            existing.pg_jobs = input.pg_jobs;
+            existing.include_globals = input.include_globals;
             Some(existing.clone())
         });
 

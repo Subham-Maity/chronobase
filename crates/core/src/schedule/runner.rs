@@ -12,6 +12,7 @@ use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 
+use crate::alerts::{dispatch_alerts, ping_heartbeat};
 use crate::bridge::BridgeService;
 use crate::retention::RetentionService;
 use crate::schedule::{Schedule, ScheduleRepository, parse_cron_expr};
@@ -262,9 +263,33 @@ impl ScheduleRunner {
                     );
                     let _ = self.failure_tx.send(ScheduleFailureEvent {
                         schedule_name: sched.name.clone(),
-                        failed_connections,
-                        error_summary: summary,
+                        failed_connections: failed_connections.clone(),
+                        error_summary: summary.clone(),
                     });
+                    if let Some(ref store) = self.store {
+                        let alert_cfg = store.read_with(|d| d.settings.alerts.clone());
+                        dispatch_alerts(
+                            &alert_cfg,
+                            &format!("Schedule '{}' failed", sched.name),
+                            &format!("{}: {}", failed_connections.join(", "), summary),
+                            true,
+                        )
+                        .await;
+                    }
+                } else if !results.is_empty()
+                    && let Some(ref store) = self.store
+                {
+                    let alert_cfg = store.read_with(|d| d.settings.alerts.clone());
+                    dispatch_alerts(
+                        &alert_cfg,
+                        &format!("Schedule '{}' succeeded", sched.name),
+                        &format!("{ok_count}/{} snapshot(s) completed cleanly", results.len()),
+                        false,
+                    )
+                    .await;
+                    if let Some(ref hb_url) = alert_cfg.heartbeat_url {
+                        ping_heartbeat(hb_url).await;
+                    }
                 }
                 if let Some(ref ret_svc) = self.retention_service {
                     let mut seen = HashSet::new();
@@ -297,8 +322,18 @@ impl ScheduleRunner {
                 let _ = self.failure_tx.send(ScheduleFailureEvent {
                     schedule_name: sched.name.clone(),
                     failed_connections: vec![sched.group_name.clone()],
-                    error_summary: err_str,
+                    error_summary: err_str.clone(),
                 });
+                if let Some(ref store) = self.store {
+                    let alert_cfg = store.read_with(|d| d.settings.alerts.clone());
+                    dispatch_alerts(
+                        &alert_cfg,
+                        &format!("Schedule '{}' failed", sched.name),
+                        &err_str,
+                        true,
+                    )
+                    .await;
+                }
             }
         }
 
@@ -460,6 +495,9 @@ mod tests {
                 notes: "".into(),
                 retention: None,
                 backup_timeout_secs: None,
+                pg_format: Default::default(),
+                pg_jobs: None,
+                include_globals: false,
             })
             .expect("conn");
 

@@ -87,6 +87,9 @@ async fn full_backup_list_and_delete_flow_with_stub_executable() {
             notes: "".into(),
             retention: None,
             backup_timeout_secs: None,
+            pg_format: Default::default(),
+            pg_jobs: None,
+            include_globals: false,
         })
         .expect("create connection");
 
@@ -153,6 +156,9 @@ async fn opt_in_real_postgres_backup_if_env_set() {
             notes: "".into(),
             retention: None,
             backup_timeout_secs: None,
+            pg_format: Default::default(),
+            pg_jobs: None,
+            include_globals: false,
         })
         .expect("conn");
     let bk_svc = DefaultBackupService::new(
@@ -188,6 +194,9 @@ async fn opt_in_real_mongo_backup_if_env_set() {
             notes: "".into(),
             retention: None,
             backup_timeout_secs: None,
+            pg_format: Default::default(),
+            pg_jobs: None,
+            include_globals: false,
         })
         .expect("conn");
     let bk_svc = DefaultBackupService::new(
@@ -222,6 +231,9 @@ async fn retention_deletes_old_files_keeps_newest_and_blocks_path_traversal() {
             notes: "".into(),
             retention: None,
             backup_timeout_secs: None,
+            pg_format: Default::default(),
+            pg_jobs: None,
+            include_globals: false,
         })
         .expect("conn");
 
@@ -249,6 +261,10 @@ async fn retention_deletes_old_files_keeps_newest_and_blocks_path_traversal() {
             file_size: 9,
             status: BackupStatus::Success,
             error_msg: None,
+            encrypted: false,
+            compressed: false,
+            verified: false,
+            log_file: None,
         })
         .expect("rec new");
     let e_old = bk_repo
@@ -262,6 +278,10 @@ async fn retention_deletes_old_files_keeps_newest_and_blocks_path_traversal() {
             file_size: 9,
             status: BackupStatus::Success,
             error_msg: None,
+            encrypted: false,
+            compressed: false,
+            verified: false,
+            log_file: None,
         })
         .expect("rec old");
     let e_evil = bk_repo
@@ -275,6 +295,10 @@ async fn retention_deletes_old_files_keeps_newest_and_blocks_path_traversal() {
             file_size: 13,
             status: BackupStatus::Success,
             error_msg: None,
+            encrypted: false,
+            compressed: false,
+            verified: false,
+            log_file: None,
         })
         .expect("rec evil");
 

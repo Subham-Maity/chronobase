@@ -234,6 +234,10 @@ impl BridgeService for DefaultBridgeService {
                         file_size: 0,
                         status: BackupStatus::Failed,
                         error_msg: Some(err.to_string()),
+                        encrypted: false,
+                        compressed: false,
+                        verified: false,
+                        log_file: None,
                     });
                     return Err(err);
                 }
@@ -249,6 +253,10 @@ impl BridgeService for DefaultBridgeService {
                 file_size: downloaded.file_size,
                 status: BackupStatus::Success,
                 error_msg: None,
+                encrypted: false,
+                compressed: false,
+                verified: false,
+                log_file: None,
             })?;
 
             self.peer_repo.mark_last_pull(peer.id)?;
@@ -326,6 +334,10 @@ impl BridgeService for DefaultBridgeService {
                                 status: BackupStatus::Failed,
                                 error_msg: Some(err.to_string()),
                                 created_at: local_timestamp(),
+                                encrypted: false,
+                                compressed: false,
+                                verified: false,
+                                log_file: None,
                                 missing_on_disk: false,
                             },
                         });
@@ -447,6 +459,10 @@ impl BridgeService for DefaultBridgeService {
                         file_size: downloaded.file_size,
                         status: BackupStatus::Success,
                         error_msg: None,
+                        encrypted: false,
+                        compressed: false,
+                        verified: false,
+                        log_file: None,
                     })?;
 
                     self.peer_repo.mark_last_pull(peer.id)?;

@@ -126,6 +126,115 @@ impl ConnectionService for DefaultConnectionService {
     }
 }
 
+/// Tests connectivity to a PostgreSQL or MongoDB URL with a 10s timeout and returns
+/// a concise server banner or actionable error hint (never logging secrets).
+pub async fn test_connection_url(
+    db_type: DbKind,
+    url: &crate::secret::Secret,
+    tools: &crate::tools::ToolStatus,
+    data_dir: &std::path::Path,
+) -> Result<String, ConnectionError> {
+    validate_connection_fields("test", db_type, url.expose())?;
+    let timeout = std::time::Duration::from_secs(10);
+    let runner = crate::backup::TokioCommandRunner::new();
+    use crate::backup::CommandRunner;
+
+    match db_type {
+        DbKind::Postgres => {
+            let bin = tools.psql.clone().ok_or_else(|| {
+                ConnectionError::Validation(
+                    "psql not found — install PostgreSQL client tools on the Setup tab".into(),
+                )
+            })?;
+            let (clean_url, password) = crate::secret::split_postgres_url(url.expose())
+                .map_err(|e| ConnectionError::Validation(format!("Invalid PostgreSQL URL: {e}")))?;
+            let mut env = Vec::new();
+            if let Some(pw) = password {
+                env.push(("PGPASSWORD".to_string(), pw));
+            }
+            let out = runner
+                .run(crate::backup::CommandSpec {
+                    program: bin,
+                    args: vec![
+                        clean_url,
+                        "-t".into(),
+                        "-A".into(),
+                        "-c".into(),
+                        "SELECT version();".into(),
+                    ],
+                    env,
+                    timeout,
+                })
+                .await
+                .map_err(|e| ConnectionError::Validation(e.to_string()))?;
+            if out.success {
+                Ok("PostgreSQL connection succeeded".to_string())
+            } else {
+                Err(ConnectionError::Validation(friendly_conn_error(
+                    &out.stderr_tail,
+                )))
+            }
+        }
+        DbKind::Mongodb => {
+            let bin = tools.mongosh.clone().ok_or_else(|| {
+                ConnectionError::Validation(
+                    "mongosh not found — install MongoDB Shell or Database Tools".into(),
+                )
+            })?;
+            let script = format!(
+                "const db = connect({}); printjson(db.runCommand({{ ping: 1 }}));\n",
+                serde_json::to_string(url.expose()).unwrap_or_default()
+            );
+            let js_file = crate::backup::engine::TempSecretFile::create(
+                data_dir,
+                "mongosh_test",
+                "js",
+                &script,
+            )
+            .map_err(|e| ConnectionError::Validation(e.to_string()))?;
+            let out = runner
+                .run(crate::backup::CommandSpec {
+                    program: bin,
+                    args: vec![
+                        "--nodb".into(),
+                        "--quiet".into(),
+                        "--file".into(),
+                        js_file.path().to_string_lossy().into_owned(),
+                    ],
+                    env: Vec::new(),
+                    timeout,
+                })
+                .await
+                .map_err(|e| ConnectionError::Validation(e.to_string()))?;
+            drop(js_file);
+            if out.success {
+                Ok("MongoDB connection succeeded".to_string())
+            } else {
+                Err(ConnectionError::Validation(friendly_conn_error(
+                    &out.stderr_tail,
+                )))
+            }
+        }
+    }
+}
+
+fn friendly_conn_error(stderr: &str) -> String {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("password authentication failed") || lower.contains("authentication failed") {
+        format!("Authentication failed — verify username & password ({stderr})")
+    } else if lower.contains("ssl") || lower.contains("pg_hba.conf") {
+        format!("TLS/SSL required — try appending ?sslmode=require ({stderr})")
+    } else if lower.contains("connection refused") || lower.contains("timed out") {
+        format!("Host unreachable or port blocked — check firewall/host/port ({stderr})")
+    } else if lower.contains("could not translate host name") || lower.contains("enotfound") {
+        format!("DNS lookup failed — verify hostname ({stderr})")
+    } else if stderr.trim().is_empty() {
+        "Connection check failed".to_string()
+    } else {
+        stderr.trim().to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +272,9 @@ mod tests {
             notes: "".into(),
             retention: None,
             backup_timeout_secs: None,
+            pg_format: Default::default(),
+            pg_jobs: None,
+            include_globals: false,
         });
         assert!(matches!(bad, Err(ConnectionError::Validation(_))));
 
@@ -175,6 +287,9 @@ mod tests {
                 notes: "main".into(),
                 retention: None,
                 backup_timeout_secs: None,
+                pg_format: Default::default(),
+                pg_jobs: None,
+                include_globals: false,
             })
             .expect("create");
         assert_eq!(created.group_name, "Default");

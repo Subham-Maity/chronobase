@@ -64,6 +64,18 @@ pub struct BackupEntry {
     pub error_msg: Option<String>,
     /// Creation timestamp (`YYYY-MM-DD HH:MM:SS` local time, matching v1).
     pub created_at: String,
+    /// Whether this snapshot is encrypted at rest (`CBENC1`).
+    #[serde(default)]
+    pub encrypted: bool,
+    /// Whether this snapshot is gzip-compressed.
+    #[serde(default)]
+    pub compressed: bool,
+    /// Whether structural post-backup verification passed.
+    #[serde(default)]
+    pub verified: bool,
+    /// Relative path to per-run captured log file under `logs/`.
+    #[serde(default)]
+    pub log_file: Option<String>,
     /// Runtime-only flag set when a `Success` entry's file cannot be found on disk.
     #[serde(skip)]
     pub missing_on_disk: bool,

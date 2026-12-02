@@ -4,8 +4,9 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette, Type, Space } from "../theme.slint";
 import { Icons, Icon } from "../icons.slint";
-import { GhostButton } from "../components/buttons.slint";
-import { Chip } from "../components/form_field.slint";
+import { GhostButton, PrimaryButton } from "../components/buttons.slint";
+import { Chip, FormField } from "../components/form_field.slint";
+import { Badge } from "../components/badge.slint";
 import { Surface } from "../components/surface.slint";
 import { PageInfoButton } from "../components/page_guide.slint";
 
@@ -83,10 +84,32 @@ export component SetupPage inherits VerticalLayout {
     in property <string> mongo-status-text: "Checking...";
     in property <bool> recheck-busy: false;
 
+    in-out property <bool> sec-encrypt: false;
+    in-out property <bool> sec-compress: false;
+    in-out property <string> sec-min-disk-mb: "256";
+    in-out property <bool> s3-enabled: false;
+    in-out property <string> s3-endpoint: "";
+    in-out property <string> s3-bucket: "";
+    in-out property <string> s3-region: "us-east-1";
+    in-out property <string> s3-prefix: "chronobase";
+    in-out property <string> s3-access-key: "";
+    in-out property <string> s3-secret-key: "";
+    in-out property <string> alert-webhook-url: "";
+    in-out property <string> alert-slack-url: "";
+    in-out property <string> alert-discord-url: "";
+    in-out property <string> alert-telegram-token: "";
+    in-out property <string> alert-telegram-chat-id: "";
+    in-out property <string> alert-heartbeat-url: "";
+    in property <bool> service-installed: false;
+
     property <string> selected-os: "windows";
 
     callback open-guide();
     callback recheck();
+    callback save-security-offsite();
+    callback save-alerts();
+    callback install-service();
+    callback uninstall-service();
 
     padding: Space.s32;
     spacing: Space.s24;
@@ -279,6 +302,166 @@ export component SetupPage inherits VerticalLayout {
                         font-size: Type.min-label;
                         color: Palette.ink-3;
                         wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Security, Encryption & Offsite S3 Card
+            Surface {
+                VerticalLayout {
+                    padding: Space.s24;
+                    spacing: Space.s12;
+
+                    Text {
+                        text: "Security, Encryption & Offsite S3";
+                        font-family: Palette.font-ui;
+                        font-size: Type.section;
+                        font-weight: 600;
+                        color: Palette.ink-1;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.s8;
+                        alignment: start;
+                        Chip {
+                            text: sec-encrypt ? "Encryption: ON (XChaCha20)" : "Encryption: OFF";
+                            selected: sec-encrypt;
+                            clicked => { sec-encrypt = !sec-encrypt; }
+                        }
+                        Chip {
+                            text: sec-compress ? "Gzip compression: ON" : "Gzip compression: OFF";
+                            selected: sec-compress;
+                            clicked => { sec-compress = !sec-compress; }
+                        }
+                    }
+
+                    FormField {
+                        label: "Minimum free disk space before backup (MB)";
+                        value <=> sec-min-disk-mb;
+                        mono: true;
+                        placeholder: "256";
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.s8;
+                        alignment: start;
+                        Chip {
+                            text: s3-enabled ? "Offsite S3 Upload: ON" : "Offsite S3 Upload: OFF";
+                            selected: s3-enabled;
+                            clicked => { s3-enabled = !s3-enabled; }
+                        }
+                    }
+
+                    if s3-enabled: VerticalLayout {
+                        spacing: Space.s8;
+                        HorizontalLayout {
+                            spacing: Space.s12;
+                            FormField { horizontal-stretch: 1; label: "S3 Endpoint"; value <=> s3-endpoint; mono: true; placeholder: "https://s3.amazonaws.com"; }
+                            FormField { horizontal-stretch: 1; label: "Bucket"; value <=> s3-bucket; mono: true; placeholder: "my-backups"; }
+                        }
+                        HorizontalLayout {
+                            spacing: Space.s12;
+                            FormField { horizontal-stretch: 1; label: "Region"; value <=> s3-region; mono: true; placeholder: "us-east-1"; }
+                            FormField { horizontal-stretch: 1; label: "Prefix"; value <=> s3-prefix; mono: true; placeholder: "chronobase"; }
+                        }
+                        HorizontalLayout {
+                            spacing: Space.s12;
+                            FormField { horizontal-stretch: 1; label: "Access Key ID"; value <=> s3-access-key; mono: true; }
+                            FormField { horizontal-stretch: 1; label: "Secret Access Key (stored in vault)"; value <=> s3-secret-key; mono: true; placeholder: "Leave blank to keep existing"; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        PrimaryButton {
+                            text: "Save Security & Offsite";
+                            clicked => { root.save-security-offsite(); }
+                        }
+                    }
+                }
+            }
+
+            // Failure Alerts & Heartbeat Card
+            Surface {
+                VerticalLayout {
+                    padding: Space.s24;
+                    spacing: Space.s12;
+
+                    Text {
+                        text: "Failure Alerts & Dead-Man's Switch Heartbeat";
+                        font-family: Palette.font-ui;
+                        font-size: Type.section;
+                        font-weight: 600;
+                        color: Palette.ink-1;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Space.s12;
+                        FormField { horizontal-stretch: 1; label: "Generic Webhook URL"; value <=> alert-webhook-url; mono: true; placeholder: "https://..."; }
+                        FormField { horizontal-stretch: 1; label: "Heartbeat Ping URL"; value <=> alert-heartbeat-url; mono: true; placeholder: "https://hc-ping.com/..."; }
+                    }
+                    HorizontalLayout {
+                        spacing: Space.s12;
+                        FormField { horizontal-stretch: 1; label: "Slack Webhook URL"; value <=> alert-slack-url; mono: true; }
+                        FormField { horizontal-stretch: 1; label: "Discord Webhook URL"; value <=> alert-discord-url; mono: true; }
+                    }
+                    HorizontalLayout {
+                        spacing: Space.s12;
+                        FormField { horizontal-stretch: 1; label: "Telegram Bot Token"; value <=> alert-telegram-token; mono: true; }
+                        FormField { horizontal-stretch: 1; label: "Telegram Chat ID"; value <=> alert-telegram-chat-id; mono: true; }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        PrimaryButton {
+                            text: "Save Alerts";
+                            clicked => { root.save-alerts(); }
+                        }
+                    }
+                }
+            }
+
+            // Native Headless OS Service Card
+            Surface {
+                VerticalLayout {
+                    padding: Space.s24;
+                    spacing: Space.s12;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        VerticalLayout {
+                            spacing: 2px;
+                            Text {
+                                text: "Headless Background OS Service";
+                                font-family: Palette.font-ui;
+                                font-size: Type.section;
+                                font-weight: 600;
+                                color: Palette.ink-1;
+                            }
+                            Text {
+                                text: "Runs `chronobase --headless` via Windows Task Scheduler / launchd / systemd --user.";
+                                font-family: Palette.font-ui;
+                                font-size: Type.min-label;
+                                color: Palette.ink-3;
+                            }
+                        }
+                        Badge {
+                            text: service-installed ? "Installed" : "Not installed";
+                            variant: service-installed ? "success" : "amber";
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: Space.s8;
+                        if service-installed: GhostButton {
+                            text: "Uninstall Service";
+                            clicked => { root.uninstall-service(); }
+                        }
+                        if !service-installed: PrimaryButton {
+                            text: "Install Service";
+                            clicked => { root.install-service(); }
+                        }
                     }
                 }
             }

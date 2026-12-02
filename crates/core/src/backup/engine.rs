@@ -18,6 +18,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::backup::BackupError;
+use crate::connection::PgBackupFormat;
 use crate::constant::MAX_STDERR_BYTES;
 use crate::platform;
 use crate::secret::split_postgres_url;
@@ -153,6 +154,132 @@ impl Drop for TempSecretFile {
     fn drop(&mut self) {
         // Intentionally ignore: best-effort cleanup of temporary secret file.
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Builds a `pg_dump` [`CommandSpec`] with the password moved to `PGPASSWORD`
+/// and optional format (`PlainSql`, `-Fc`, `-Fd -j N`).
+pub fn build_pg_dump_spec_formatted(
+    pg_dump_bin: PathBuf,
+    raw_url: &str,
+    output_path: &Path,
+    format: PgBackupFormat,
+    jobs: Option<u32>,
+    timeout: Duration,
+) -> Result<CommandSpec, BackupError> {
+    let (clean_url, password) = split_postgres_url(raw_url)
+        .map_err(|e| BackupError::Validation(format!("Invalid PostgreSQL URL: {e}")))?;
+
+    let mut env = Vec::new();
+    if let Some(pass) = password {
+        env.push(("PGPASSWORD".to_string(), pass));
+    }
+
+    let mut args = vec![
+        clean_url,
+        "--clean".to_string(),
+        "--if-exists".to_string(),
+        "--no-owner".to_string(),
+    ];
+    match format {
+        PgBackupFormat::PlainSql => {}
+        PgBackupFormat::Custom => args.push("-Fc".to_string()),
+        PgBackupFormat::Directory => {
+            args.push("-Fd".to_string());
+            if let Some(j) = jobs.filter(|&n| n > 1) {
+                args.push(format!("-j{j}"));
+            }
+        }
+    }
+    args.push("-f".to_string());
+    args.push(output_path.to_string_lossy().into_owned());
+
+    Ok(CommandSpec {
+        program: pg_dump_bin,
+        args,
+        env,
+        timeout,
+    })
+}
+
+/// Builds a `pg_dumpall --globals-only` [`CommandSpec`] to capture roles and tablespaces.
+pub fn build_pg_dumpall_globals_spec(
+    pg_dumpall_bin: PathBuf,
+    raw_url: &str,
+    output_file: &Path,
+    timeout: Duration,
+) -> Result<CommandSpec, BackupError> {
+    let (clean_url, password) = split_postgres_url(raw_url)
+        .map_err(|e| BackupError::Validation(format!("Invalid PostgreSQL URL: {e}")))?;
+
+    let mut env = Vec::new();
+    if let Some(pass) = password {
+        env.push(("PGPASSWORD".to_string(), pass));
+    }
+
+    Ok(CommandSpec {
+        program: pg_dumpall_bin,
+        args: vec![
+            clean_url,
+            "--globals-only".to_string(),
+            "-f".to_string(),
+            output_file.to_string_lossy().into_owned(),
+        ],
+        env,
+        timeout,
+    })
+}
+
+/// Builds a `pg_restore` [`CommandSpec`] for `-Fc` / `-Fd` archives.
+pub fn build_pg_restore_spec(
+    pg_restore_bin: PathBuf,
+    raw_url: &str,
+    input_path: &Path,
+    jobs: Option<u32>,
+    timeout: Duration,
+) -> Result<CommandSpec, BackupError> {
+    let (clean_url, password) = split_postgres_url(raw_url)
+        .map_err(|e| BackupError::Validation(format!("Invalid PostgreSQL URL: {e}")))?;
+
+    let mut env = Vec::new();
+    if let Some(pass) = password {
+        env.push(("PGPASSWORD".to_string(), pass));
+    }
+
+    let mut args = vec![
+        "--clean".to_string(),
+        "--if-exists".to_string(),
+        "--no-owner".to_string(),
+        "-d".to_string(),
+        clean_url,
+    ];
+    if let Some(j) = jobs.filter(|&n| n > 1) {
+        args.push(format!("-j{j}"));
+    }
+    args.push(input_path.to_string_lossy().into_owned());
+
+    Ok(CommandSpec {
+        program: pg_restore_bin,
+        args,
+        env,
+        timeout,
+    })
+}
+
+/// Builds a `pg_restore --list` [`CommandSpec`] for post-backup structural verification.
+pub fn build_pg_restore_verify_spec(
+    pg_restore_bin: PathBuf,
+    input_path: &Path,
+    timeout: Duration,
+) -> CommandSpec {
+    CommandSpec {
+        program: pg_restore_bin,
+        args: vec![
+            "--list".to_string(),
+            input_path.to_string_lossy().into_owned(),
+        ],
+        env: Vec::new(),
+        timeout,
     }
 }
 

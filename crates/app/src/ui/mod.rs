@@ -19,16 +19,22 @@ use std::sync::{Arc, Mutex};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use slint::{CloseRequestResponse, ComponentHandle, Weak};
 
+use chronobase_core::alerts::AlertConfig;
 use chronobase_core::backup::{BackupSourceKind, BackupStatus, RestoreTarget};
 use chronobase_core::bridge::{
     CreateVpsPeerInput, MigrateEndpoint, PullTargetMode, UpdateVpsPeerInput, generate_pairing_key,
     key_fingerprint,
 };
-use chronobase_core::connection::{CreateConnectionInput, DbKind, UpdateConnectionInput};
+use chronobase_core::connection::{
+    CreateConnectionInput, DbKind, PgBackupFormat, UpdateConnectionInput,
+    generate_least_privilege_script,
+};
 use chronobase_core::constant::ALL_GROUPS;
+use chronobase_core::offsite::S3Config;
 use chronobase_core::retention::{CleanupFrequency, RetentionPolicy};
 use chronobase_core::schedule::CreateScheduleInput;
 use chronobase_core::secret::Secret;
+use chronobase_core::security::{default_secret_vault, get_or_init_master_key};
 use chronobase_core::system::DashboardStats;
 
 use crate::bootstrap::{AppCommand, AppState, BackgroundRuntime};
@@ -387,6 +393,11 @@ fn wire_callbacks(
                 w.set_conn_form_ret_custom(false);
                 w.set_conn_form_ret_keep_last("".into());
                 w.set_conn_form_ret_max_age("".into());
+                w.set_conn_form_pg_format("plain_sql".into());
+                w.set_conn_form_include_globals(false);
+                w.set_conn_test_busy(false);
+                w.set_conn_test_result("".into());
+                w.set_conn_test_ok(false);
                 w.set_conn_modal_open(true);
             }
         });
@@ -425,6 +436,16 @@ fn wire_callbacks(
                     w.set_conn_form_ret_keep_last("".into());
                     w.set_conn_form_ret_max_age("".into());
                 }
+                let fmt_str = match conn.pg_format {
+                    PgBackupFormat::PlainSql => "plain_sql",
+                    PgBackupFormat::Custom => "custom",
+                    PgBackupFormat::Directory => "directory",
+                };
+                w.set_conn_form_pg_format(fmt_str.into());
+                w.set_conn_form_include_globals(conn.include_globals);
+                w.set_conn_test_busy(false);
+                w.set_conn_test_result("".into());
+                w.set_conn_test_ok(false);
                 w.set_conn_modal_open(true);
             }
         });
@@ -442,11 +463,18 @@ fn wire_callbacks(
                   notes,
                   ret_custom,
                   ret_keep_last,
-                  ret_max_age| {
+                  ret_max_age,
+                  pg_format,
+                  include_globals| {
                 let kind = if db_type == "mongodb" {
                     DbKind::Mongodb
                 } else {
                     DbKind::Postgres
+                };
+                let parsed_fmt = match pg_format.as_str() {
+                    "custom" => PgBackupFormat::Custom,
+                    "directory" => PgBackupFormat::Directory,
+                    _ => PgBackupFormat::PlainSql,
                 };
                 let retention = if ret_custom {
                     let keep_last = match parse_opt_u32(&ret_keep_last) {
@@ -482,6 +510,9 @@ fn wire_callbacks(
                             notes: notes.into(),
                             retention,
                             backup_timeout_secs: None,
+                            pg_format: parsed_fmt,
+                            pg_jobs: None,
+                            include_globals,
                         },
                     });
                 } else {
@@ -496,11 +527,48 @@ fn wire_callbacks(
                             notes: notes.into(),
                             retention,
                             backup_timeout_secs: existing_timeout,
+                            pg_format: parsed_fmt,
+                            pg_jobs: None,
+                            include_globals,
                         },
                     });
                 }
             },
         );
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak = window.as_weak();
+        window.on_test_connection(move |db_type, url| {
+            let kind = if db_type == "mongodb" {
+                DbKind::Mongodb
+            } else {
+                DbKind::Postgres
+            };
+            if let Some(w) = weak.upgrade() {
+                w.set_conn_test_busy(true);
+                w.set_conn_test_result("".into());
+            }
+            rt.send(AppCommand::TestConnection {
+                db_type: kind,
+                url: Secret::new(url.to_string()),
+            });
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_show_least_privilege(move |db_type, _url| {
+            let kind = if db_type == "mongodb" {
+                DbKind::Mongodb
+            } else {
+                DbKind::Postgres
+            };
+            let script = generate_least_privilege_script(kind, "chronobase_backup", "mydb");
+            if let Some(w) = weak.upgrade() {
+                w.set_lp_script_text(script.into());
+                w.set_lp_modal_open(true);
+            }
+        });
     }
     {
         let st = Arc::clone(state);
@@ -696,6 +764,7 @@ fn wire_callbacks(
                 );
                 w.set_restore_mode("same".into());
                 w.set_restore_other_url("".into());
+                w.set_restore_confirm_input("".into());
                 w.set_restore_busy(false);
                 w.set_restore_modal_open(true);
             }
@@ -855,6 +924,96 @@ fn wire_callbacks(
                 w.set_recheck_busy(true);
             }
             rt.send(AppCommand::RecheckTools);
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_open_backup_log(move |id| {
+            rt.send(AppCommand::ReadBackupLog {
+                backup_id: id as u64,
+            });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak = window.as_weak();
+        window.on_save_security_offsite(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let min_free_disk_mb = w.get_sec_min_disk_mb().trim().parse::<u64>().unwrap_or(256);
+            let secret_raw = w.get_s3_secret_key().to_string();
+            let s3_secret_key = if secret_raw.trim().is_empty() {
+                None
+            } else {
+                Some(secret_raw)
+            };
+            rt.send(AppCommand::UpdateSecurityAndOffsite {
+                encrypt_at_rest: w.get_sec_encrypt(),
+                compress_backups: w.get_sec_compress(),
+                min_free_disk_mb,
+                s3: S3Config {
+                    enabled: w.get_s3_enabled(),
+                    endpoint: w.get_s3_endpoint().to_string(),
+                    bucket: w.get_s3_bucket().to_string(),
+                    region: w.get_s3_region().to_string(),
+                    prefix: w.get_s3_prefix().to_string(),
+                    access_key: w.get_s3_access_key().to_string(),
+                    secret_key: String::new(),
+                    force_path_style: true,
+                    local_cache_limit_mb: None,
+                },
+                s3_secret_key,
+            });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak = window.as_weak();
+        window.on_save_alerts(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let opt = |s: slint::SharedString| {
+                let t = s.trim().to_string();
+                if t.is_empty() { None } else { Some(t) }
+            };
+            let webhook_url = opt(w.get_alert_webhook_url());
+            let slack_webhook_url = opt(w.get_alert_slack_url());
+            let discord_webhook_url = opt(w.get_alert_discord_url());
+            let telegram_bot_token = opt(w.get_alert_telegram_token());
+            let telegram_chat_id = opt(w.get_alert_telegram_chat_id());
+            let heartbeat_url = opt(w.get_alert_heartbeat_url());
+            let enabled = webhook_url.is_some()
+                || slack_webhook_url.is_some()
+                || discord_webhook_url.is_some()
+                || (telegram_bot_token.is_some() && telegram_chat_id.is_some())
+                || heartbeat_url.is_some();
+            rt.send(AppCommand::UpdateAlerts {
+                alerts: AlertConfig {
+                    enabled,
+                    notify_on_success: false,
+                    notify_on_failure: true,
+                    webhook_url,
+                    slack_webhook_url,
+                    discord_webhook_url,
+                    telegram_bot_token,
+                    telegram_chat_id,
+                    heartbeat_url,
+                },
+            });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_install_service(move || {
+            rt.send(AppCommand::InstallService);
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_uninstall_service(move || {
+            rt.send(AppCommand::UninstallService);
         });
     }
     {
@@ -1867,6 +2026,155 @@ async fn handle_command(
                 Err(err) => show_toast(weak, err.to_string(), ToastKind::Error),
             }
         }
+        AppCommand::TestConnection { db_type, url } => {
+            let tools = state.tool_discovery.status().await;
+            let res = chronobase_core::connection::service::test_connection_url(
+                db_type,
+                &url,
+                &tools,
+                state.store.data_dir(),
+            )
+            .await;
+            let weak_cb = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak_cb.upgrade() {
+                    w.set_conn_test_busy(false);
+                    match res {
+                        Ok(msg) => {
+                            w.set_conn_test_ok(true);
+                            w.set_conn_test_result(msg.into());
+                        }
+                        Err(e) => {
+                            w.set_conn_test_ok(false);
+                            w.set_conn_test_result(e.to_string().into());
+                        }
+                    }
+                }
+            });
+        }
+        AppCommand::UpdateSecurityAndOffsite {
+            encrypt_at_rest,
+            compress_backups,
+            min_free_disk_mb,
+            s3,
+            s3_secret_key,
+        } => {
+            if let Some(secret_key) = s3_secret_key {
+                let vault = default_secret_vault(state.store.data_dir());
+                if let Err(e) = vault.set_secret("s3_secret_key", &secret_key) {
+                    show_toast(
+                        weak,
+                        format!("Failed to store S3 key: {e}"),
+                        ToastKind::Error,
+                    );
+                    return;
+                }
+            }
+            let mut recovery_note = None;
+            if encrypt_at_rest {
+                let vault = default_secret_vault(state.store.data_dir());
+                match get_or_init_master_key(vault.as_ref()) {
+                    Ok((_, Some(rk))) => {
+                        recovery_note = Some(rk);
+                    }
+                    Ok((_, None)) => {}
+                    Err(e) => {
+                        show_toast(
+                            weak,
+                            format!("Key vault init failed: {e}"),
+                            ToastKind::Error,
+                        );
+                        return;
+                    }
+                }
+            }
+            match state.settings_service.update_security_and_offsite(
+                encrypt_at_rest,
+                compress_backups,
+                min_free_disk_mb,
+                s3,
+            ) {
+                Ok(_) => {
+                    if let Some(rk) = recovery_note {
+                        let weak_cb = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = weak_cb.upgrade() {
+                                w.set_lp_script_text(
+                                    format!(
+                                        "IMPORTANT: Save this Recovery Key in a password manager.\nIt is only shown once and unlocks encrypted backups if your OS keyring is reset:\n\n{rk}"
+                                    )
+                                    .into(),
+                                );
+                                w.set_lp_modal_open(true);
+                            }
+                        });
+                    }
+                    show_toast(
+                        weak,
+                        "Security & Offsite S3 settings saved".to_string(),
+                        ToastKind::Success,
+                    );
+                    refresh_all_views(&state, weak, filters).await;
+                }
+                Err(e) => show_toast(weak, e.to_string(), ToastKind::Error),
+            }
+        }
+        AppCommand::UpdateAlerts { alerts } => match state.settings_service.update_alerts(alerts) {
+            Ok(_) => {
+                show_toast(weak, "Alert settings saved".to_string(), ToastKind::Success);
+                refresh_all_views(&state, weak, filters).await;
+            }
+            Err(e) => show_toast(weak, e.to_string(), ToastKind::Error),
+        },
+        AppCommand::ReadBackupLog { backup_id } => {
+            let entry = state
+                .backup_service
+                .list_filtered(None, None, None)
+                .ok()
+                .and_then(|list| list.into_iter().find(|b| b.id == backup_id));
+            let Some(entry) = entry else {
+                show_toast(weak, "Backup entry not found".to_string(), ToastKind::Error);
+                return;
+            };
+            let Some(log_name) = entry.log_file else {
+                show_toast(
+                    weak,
+                    "No run log recorded for this backup".to_string(),
+                    ToastKind::Info,
+                );
+                return;
+            };
+            let log_path = state.store.data_dir().join("logs").join(log_name);
+            let body = std::fs::read_to_string(&log_path)
+                .unwrap_or_else(|e| format!("Could not read log file: {e}"));
+            let title = format!("Run Log — {} ({})", entry.connection_name, entry.created_at);
+            let weak_cb = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak_cb.upgrade() {
+                    w.set_log_modal_title(title.into());
+                    w.set_log_modal_body(body.into());
+                    w.set_log_modal_open(true);
+                }
+            });
+        }
+        AppCommand::InstallService => {
+            match chronobase_core::platform::install_headless_service(state.store.data_dir()) {
+                Ok(msg) => {
+                    show_toast(weak, msg, ToastKind::Success);
+                    refresh_all_views(&state, weak, filters).await;
+                }
+                Err(e) => show_toast(weak, e.to_string(), ToastKind::Error),
+            }
+        }
+        AppCommand::UninstallService => {
+            match chronobase_core::platform::uninstall_headless_service() {
+                Ok(msg) => {
+                    show_toast(weak, msg, ToastKind::Info);
+                    refresh_all_views(&state, weak, filters).await;
+                }
+                Err(e) => show_toast(weak, e.to_string(), ToastKind::Error),
+            }
+        }
     }
 }
 
@@ -2015,6 +2323,7 @@ async fn refresh_all_views(
 
     bridge::push_vps_peers(weak, all_peers, &all_conns);
     setup::push_tools(weak, tools);
+    setup::push_settings_and_service(weak, &settings);
 }
 
 fn next_group_option(current: Option<&str>, groups: &[String]) -> Option<String> {
