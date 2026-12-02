@@ -214,6 +214,7 @@ pub async fn upload_file_to_s3(
 
     let mut cmd = Command::new(curl_bin());
     cmd.kill_on_drop(true);
+    crate::platform::configure_background_command(&mut cmd);
     cmd.args(["-fsSL", "--max-time", "600", "-X", "PUT", "-T"]);
     cmd.arg(local_path);
     for (k, v) in headers {
@@ -279,6 +280,7 @@ pub async fn download_file_from_s3(
 
     let mut cmd = Command::new(curl_bin());
     cmd.kill_on_drop(true);
+    crate::platform::configure_background_command(&mut cmd);
     cmd.args(["-fsSL", "--max-time", "600", "-o"]);
     cmd.arg(dest_path);
     for (k, v) in headers {

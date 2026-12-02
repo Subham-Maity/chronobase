@@ -77,6 +77,7 @@ impl SshTunnelGuard {
             cfg.remote_port
         );
         let mut cmd = Command::new("ssh");
+        crate::platform::configure_background_command(&mut cmd);
         cmd.kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

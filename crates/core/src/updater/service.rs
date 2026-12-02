@@ -142,6 +142,7 @@ async fn curl_get_text(url: &str, accept_github_json: bool) -> Result<String, Up
     validate_trusted_url(url)?;
     let mut cmd = Command::new(curl_program());
     cmd.kill_on_drop(true);
+    crate::platform::configure_background_command(&mut cmd);
     cmd.args(["-fsSL", "--max-time", "30", "-A", "ChronoBase-Updater/1.0"]);
     if accept_github_json {
         cmd.args(["-H", "Accept: application/vnd.github+json"]);
@@ -169,6 +170,7 @@ async fn curl_download_file(url: &str, dest: &Path) -> Result<(), UpdaterError> 
     validate_trusted_url(url)?;
     let mut cmd = Command::new(curl_program());
     cmd.kill_on_drop(true);
+    crate::platform::configure_background_command(&mut cmd);
     cmd.args([
         "-fsSL",
         "--max-time",
@@ -414,30 +416,21 @@ impl UpdaterService for DefaultUpdaterService {
 
         #[cfg(windows)]
         {
-            let escaped = staged_path.to_string_lossy().replace('\'', "''");
-            let script = format!(
-                "Start-Sleep -Milliseconds 900; \
-                 $p = Start-Process -FilePath '{escaped}' -ArgumentList '/S' -Verb RunAs -PassThru -Wait; \
-                 if ($p.ExitCode -eq 0) {{ \
-                   $dir = (Get-ItemProperty -Path 'HKLM:\\Software\\ChronoBase' -Name InstallDir -ErrorAction SilentlyContinue).InstallDir; \
-                   if (-not $dir) {{ $dir = Join-Path $env:ProgramFiles 'ChronoBase' }}; \
-                   $exe = Join-Path $dir 'chronobase.exe'; \
-                   if (Test-Path $exe) {{ Start-Process -FilePath $exe }} \
-                 }}"
-            );
-            StdCommand::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-Command",
-                    &script,
-                ])
+            // Launch the downloaded Windows installer directly (no PowerShell/terminal window)
+            // so the user can complete installation after ChronoBase exits.
+            match StdCommand::new(staged_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn()?;
+                .spawn()
+            {
+                Ok(_) => {}
+                Err(err) if err.raw_os_error() == Some(740) => {
+                    // ERROR_ELEVATION_REQUIRED: delegate through Explorer shell to prompt UAC cleanly.
+                    StdCommand::new("explorer.exe").arg(staged_path).spawn()?;
+                }
+                Err(err) => return Err(UpdaterError::Io(err)),
+            }
             Ok(())
         }
 

@@ -26,6 +26,7 @@ async fn post_json(url: &str, body_json: &str) {
     }
     let mut cmd = Command::new(curl_bin());
     cmd.kill_on_drop(true);
+    crate::platform::configure_background_command(&mut cmd);
     cmd.args([
         "-fsSL",
         "--max-time",
@@ -106,6 +107,7 @@ pub async fn ping_heartbeat(url: &str) {
     }
     let mut cmd = Command::new(curl_bin());
     cmd.kill_on_drop(true);
+    crate::platform::configure_background_command(&mut cmd);
     cmd.args(["-fsSL", "--max-time", "10", trimmed]);
     match tokio::time::timeout(ALERT_TIMEOUT, cmd.output()).await {
         Ok(Ok(out)) if out.status.success() => {

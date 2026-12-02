@@ -256,6 +256,20 @@ pub fn configure_background_command(cmd: &mut Command) {
     }
 }
 
+/// Configures a `std::process::Command` so it never flashes a console window on Windows.
+pub fn configure_background_std_command(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 /// Creates a new file with restrictive owner-only permissions (`0600` on Unix)
 /// so temporary database credential configs and lock files cannot be read by
 /// other local users.
@@ -566,8 +580,10 @@ pub fn install_headless_service(data_dir: &Path) -> io::Result<String> {
 
     #[cfg(windows)]
     {
-        let cmd = format!("\"{exe_str}\" --headless --data-dir \"{dir_str}\"");
-        let out = std::process::Command::new("schtasks.exe")
+        let cmd_str = format!("\"{exe_str}\" --headless --data-dir \"{dir_str}\"");
+        let mut cmd = std::process::Command::new("schtasks.exe");
+        configure_background_std_command(&mut cmd);
+        let out = cmd
             .args([
                 "/Create",
                 "/F",
@@ -576,7 +592,7 @@ pub fn install_headless_service(data_dir: &Path) -> io::Result<String> {
                 "/SC",
                 "ONLOGON",
                 "/TR",
-                &cmd,
+                &cmd_str,
             ])
             .output()?;
         if !out.status.success() {
@@ -662,7 +678,9 @@ pub fn install_headless_service(data_dir: &Path) -> io::Result<String> {
 pub fn uninstall_headless_service() -> io::Result<String> {
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("schtasks.exe")
+        let mut cmd = std::process::Command::new("schtasks.exe");
+        configure_background_std_command(&mut cmd);
+        let out = cmd
             .args(["/Delete", "/TN", "ChronoBaseHeadless", "/F"])
             .output()?;
         if !out.status.success() {
@@ -719,7 +737,9 @@ pub fn uninstall_headless_service() -> io::Result<String> {
 pub fn headless_service_status() -> String {
     #[cfg(windows)]
     {
-        match std::process::Command::new("schtasks.exe")
+        let mut cmd = std::process::Command::new("schtasks.exe");
+        configure_background_std_command(&mut cmd);
+        match cmd
             .args(["/Query", "/TN", "ChronoBaseHeadless", "/FO", "LIST"])
             .output()
         {
