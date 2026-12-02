@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use slint::{CloseRequestResponse, ComponentHandle, Weak};
 
-use chronobase_core::backup::{BackupStatus, RestoreTarget};
+use chronobase_core::backup::{BackupSourceKind, BackupStatus, RestoreTarget};
 use chronobase_core::bridge::{
     CreateVpsPeerInput, MigrateEndpoint, PullTargetMode, UpdateVpsPeerInput, generate_pairing_key,
     key_fingerprint,
@@ -420,6 +420,7 @@ fn wire_callbacks(
     }
     {
         let rt = Rc::clone(rt);
+        let st = Arc::clone(state);
         let weak = window.as_weak();
         window.on_save_connection(
             move |edit_id,
@@ -469,9 +470,11 @@ fn wire_callbacks(
                             url: Secret::new(url.to_string()),
                             notes: notes.into(),
                             retention,
+                            backup_timeout_secs: None,
                         },
                     });
                 } else {
+                    let existing_timeout = state_opt_timeout(&st, edit_id as u64);
                     rt.send(AppCommand::UpdateConnection {
                         id: edit_id as u64,
                         input: UpdateConnectionInput {
@@ -481,6 +484,7 @@ fn wire_callbacks(
                             url: Secret::new(url.to_string()),
                             notes: notes.into(),
                             retention,
+                            backup_timeout_secs: existing_timeout,
                         },
                     });
                 }
@@ -626,30 +630,6 @@ fn wire_callbacks(
     {
         let rt = Rc::clone(rt);
         let filters = Arc::clone(filters);
-        window.on_toggle_bk_grouped_view(move |grouped| {
-            let (group, db_type, status) = {
-                let mut f = filters.lock().unwrap_or_else(|p| p.into_inner());
-                f.bk_grouped_by_date = grouped;
-                (f.bk_group.clone(), f.bk_type, f.bk_status)
-            };
-            rt.send(AppCommand::FilterBackups {
-                group,
-                db_type,
-                status,
-            });
-        });
-    }
-    {
-        let rt = Rc::clone(rt);
-        window.on_reveal_backup(move |id| {
-            rt.send(AppCommand::RevealBackup {
-                backup_id: id as u64,
-            });
-        });
-    }
-    {
-        let rt = Rc::clone(rt);
-        let filters = Arc::clone(filters);
         let weak = window.as_weak();
         window.on_cycle_bk_status_filter(move || {
             let (group, db_type, status, label) = {
@@ -674,30 +654,6 @@ fn wire_callbacks(
                 group,
                 db_type,
                 status,
-            });
-        });
-    }
-    {
-        let rt = Rc::clone(rt);
-        let filters = Arc::clone(filters);
-        window.on_toggle_bk_grouped_view(move |grouped| {
-            let (group, db_type, status) = {
-                let mut f = filters.lock().unwrap_or_else(|p| p.into_inner());
-                f.bk_grouped_by_date = grouped;
-                (f.bk_group.clone(), f.bk_type, f.bk_status)
-            };
-            rt.send(AppCommand::FilterBackups {
-                group,
-                db_type,
-                status,
-            });
-        });
-    }
-    {
-        let rt = Rc::clone(rt);
-        window.on_reveal_backup(move |id| {
-            rt.send(AppCommand::RevealBackup {
-                backup_id: id as u64,
             });
         });
     }
@@ -1386,10 +1342,10 @@ async fn handle_command(
                         .iter()
                         .filter(|r| r.entry.status == BackupStatus::Success)
                     {
-                        if seen.insert(r.connection_id)
+                        if seen.insert((r.entry.source_kind, r.connection_id))
                             && let Err(err) = state
                                 .retention_service
-                                .run_for_connection(r.connection_id)
+                                .run_for_endpoint(r.entry.source_kind, r.connection_id)
                                 .await
                         {
                             tracing::error!(
@@ -1433,7 +1389,7 @@ async fn handle_command(
                 Ok(res) if res.entry.status == BackupStatus::Success => {
                     if let Err(err) = state
                         .retention_service
-                        .run_for_connection(connection_id)
+                        .run_for_endpoint(BackupSourceKind::Direct, connection_id)
                         .await
                     {
                         tracing::error!(
@@ -1606,7 +1562,11 @@ async fn handle_command(
         AppCommand::PullFromVps { peer_id } => {
             match state.bridge_service.pull_from_vps(peer_id).await {
                 Ok(res) => {
-                    if let Err(err) = state.retention_service.run_for_connection(peer_id).await {
+                    if let Err(err) = state
+                        .retention_service
+                        .run_for_endpoint(BackupSourceKind::VpsPull, peer_id)
+                        .await
+                    {
                         tracing::error!(peer_id, error = %err, "post-pull retention failed");
                     }
                     let msg = format!(
@@ -1878,7 +1838,7 @@ fn page_guide_content(
             "Dashboard Guide",
             "Monitor overall protection status, total snapshots, disk usage, active schedules, and kick off an immediate Back up all.",
             "Add databases under Connections or configure a remote VPS peer under VPS & Migrate.",
-            "Click Back up all in the header to run snapshots concurrently across all connections.",
+            "Click Back up all in the header to back up all configured connections and VPS peers.",
             "Use Quick navigation tiles to jump straight to Schedules, Backups, VPS Pull, or Setup.",
             "Check Recent snapshots below for instant visibility into status, size, and relative timestamp.",
         ),
@@ -1960,6 +1920,13 @@ fn next_group_option(current: Option<&str>, groups: &[String]) -> Option<String>
             }
         }
     }
+}
+
+fn state_opt_timeout(st: &Arc<AppState>, id: u64) -> Option<u64> {
+    st.connection_service
+        .get(id)
+        .ok()
+        .and_then(|c| c.backup_timeout_secs)
 }
 
 fn next_type_option(current: Option<DbKind>) -> Option<DbKind> {

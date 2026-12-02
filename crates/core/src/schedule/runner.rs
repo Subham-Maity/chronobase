@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::task::JoinHandle;
 
@@ -97,10 +97,10 @@ impl ScheduleRunner {
                     .collect();
                 next_runs.retain(|id, _| enabled_ids.contains(id));
 
-                // Compute next due time for newly enabled schedules.
+                // Compute next due time for newly enabled schedules (with B-10 missed-run catch-up).
                 for sched in schedules.iter().filter(|s| s.enabled) {
                     if !next_runs.contains_key(&sched.id)
-                        && let Some(next_dt) = compute_next_due(sched, now)
+                        && let Some(next_dt) = compute_initial_due(sched, now)
                     {
                         next_runs.insert(sched.id, next_dt);
                     }
@@ -272,8 +272,10 @@ impl ScheduleRunner {
                         .iter()
                         .filter(|r| r.entry.status == crate::backup::BackupStatus::Success)
                     {
-                        if seen.insert(res.connection_id)
-                            && let Err(err) = ret_svc.run_for_connection(res.connection_id).await
+                        if seen.insert((res.entry.source_kind, res.connection_id))
+                            && let Err(err) = ret_svc
+                                .run_for_endpoint(res.entry.source_kind, res.connection_id)
+                                .await
                         {
                             tracing::error!(
                                 connection_id = res.connection_id,
@@ -320,6 +322,32 @@ fn compute_next_cron_due(cron_expr: &str, after: DateTime<Local>) -> Option<Date
             None
         }
     }
+}
+
+fn compute_initial_due(sched: &Schedule, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    let parsed = match parse_cron_expr(&sched.cron_expr) {
+        Ok(p) => p,
+        Err(err) => {
+            tracing::warn!(
+                schedule_id = sched.id,
+                error = %err,
+                "ignoring schedule with invalid cron expression"
+            );
+            return None;
+        }
+    };
+    if let Some(ref last_raw) = sched.last_run
+        && let Ok(naive) = NaiveDateTime::parse_from_str(last_raw.trim(), "%Y-%m-%d %H:%M:%S")
+        && let Some(last_dt) = Local
+            .from_local_datetime(&naive)
+            .earliest()
+            .or_else(|| Local.from_local_datetime(&naive).latest())
+        && let Some(missed_or_next) = parsed.after(&last_dt).next()
+        && missed_or_next <= now
+    {
+        return Some(missed_or_next);
+    }
+    parsed.after(&now).next()
 }
 
 fn compute_next_due(sched: &Schedule, after: DateTime<Local>) -> Option<DateTime<Local>> {
@@ -431,6 +459,7 @@ mod tests {
                 url: crate::secret::Secret::new("postgresql://u:p@localhost:5432/db"),
                 notes: "".into(),
                 retention: None,
+                backup_timeout_secs: None,
             })
             .expect("conn");
 

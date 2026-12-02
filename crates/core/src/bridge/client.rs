@@ -17,7 +17,7 @@ use crate::bridge::crypto::{
 };
 use crate::bridge::protocol::{
     ClientAuth, DIR_C2S, DIR_S2C, EncryptedRequest, EncryptedResponse, PROTOCOL_MAGIC, ServerAuth,
-    ServerHello, read_encrypted_frame, read_plain_frame, validate_safe_rel_path,
+    ServerHello, read_encrypted_response_frame, read_plain_frame, validate_safe_rel_path,
     write_encrypted_frame, write_plain_frame,
 };
 use crate::connection::DbKind;
@@ -153,7 +153,7 @@ pub async fn pull_remote_dump(
 
         loop {
             let resp: EncryptedResponse =
-                read_encrypted_frame(&mut stream, &cipher, DIR_S2C, &mut s2c_seq).await?;
+                read_encrypted_response_frame(&mut stream, &cipher, DIR_S2C, &mut s2c_seq).await?;
             match resp {
                 EncryptedResponse::PostgresStart => {
                     active_file = Some(File::create(&full_path)?);
@@ -224,7 +224,7 @@ pub async fn pull_remote_dump(
         .await?;
 
         let ack_resp: EncryptedResponse =
-            read_encrypted_frame(&mut stream, &cipher, DIR_S2C, &mut s2c_seq).await?;
+            read_encrypted_response_frame(&mut stream, &cipher, DIR_S2C, &mut s2c_seq).await?;
         let remote_deleted = matches!(ack_resp, EncryptedResponse::DeletedAck);
         let file_size = dir_or_file_size(&full_path);
 

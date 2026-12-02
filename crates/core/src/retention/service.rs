@@ -7,7 +7,7 @@ use std::sync::Arc;
 use chrono::Local;
 use tokio::sync::Mutex;
 
-use crate::backup::BackupService;
+use crate::backup::{BackupService, BackupSourceKind};
 use crate::connection::ConnectionRepository;
 use crate::retention::error::RetentionError;
 use crate::retention::model::{RetentionPlan, RetentionPolicy, RetentionRunReport};
@@ -24,10 +24,11 @@ pub trait RetentionService: Send + Sync {
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<RetentionRunReport, RetentionError>> + Send + '_>>;
 
-    /// Executes retention for a single connection ID (e.g. immediately after a backup).
-    fn run_for_connection(
+    /// Executes retention for a single `(source_kind, endpoint_id)` (e.g. immediately after a backup or VPS pull).
+    fn run_for_endpoint(
         &self,
-        connection_id: u64,
+        source_kind: BackupSourceKind,
+        endpoint_id: u64,
     ) -> Pin<Box<dyn Future<Output = Result<RetentionRunReport, RetentionError>> + Send + '_>>;
 }
 
@@ -55,34 +56,40 @@ impl DefaultRetentionService {
         }
     }
 
-    fn build_plan(&self, only_conn_id: Option<u64>) -> Result<RetentionPlan, RetentionError> {
+    fn build_plan(
+        &self,
+        only_target: Option<(BackupSourceKind, u64)>,
+    ) -> Result<RetentionPlan, RetentionError> {
         let global_policy = self.store.read_with(|d| d.settings.retention.clone());
         let conns = self.conn_repo.list()?;
         let entries = self.backup_service.list_filtered(None, None, None)?;
 
-        let policy_for_conn = |conn_id: u64| -> Option<RetentionPolicy> {
-            if let Some(target) = only_conn_id
-                && conn_id != target
-            {
-                return None;
-            }
-            if let Some(conn) = conns.iter().find(|c| c.id == conn_id)
-                && let Some(ref custom) = conn.retention
-            {
-                return Some(custom.clone());
-            }
-            Some(global_policy.clone())
-        };
+        let policy_for_endpoint =
+            |kind: BackupSourceKind, endpoint_id: u64| -> Option<RetentionPolicy> {
+                if let Some((target_kind, target_id)) = only_target
+                    && (kind != target_kind || endpoint_id != target_id)
+                {
+                    return None;
+                }
+                // Only Direct connections carry per-connection overrides; VpsPull uses global policy.
+                if kind == BackupSourceKind::Direct
+                    && let Some(conn) = conns.iter().find(|c| c.id == endpoint_id)
+                    && let Some(ref custom) = conn.retention
+                {
+                    return Some(custom.clone());
+                }
+                Some(global_policy.clone())
+            };
 
-        Ok(plan_retention(&entries, policy_for_conn, Local::now()))
+        Ok(plan_retention(&entries, policy_for_endpoint, Local::now()))
     }
 
     async fn execute_plan(
         &self,
-        only_conn_id: Option<u64>,
+        only_target: Option<(BackupSourceKind, u64)>,
     ) -> Result<RetentionRunReport, RetentionError> {
         let _guard = self.snapshot_op_lock.lock().await;
-        let plan = self.build_plan(only_conn_id)?;
+        let plan = self.build_plan(only_target)?;
 
         let mut report = RetentionRunReport::default();
         for cand in plan.candidates {
@@ -117,7 +124,7 @@ impl DefaultRetentionService {
             }
         }
 
-        if only_conn_id.is_none() {
+        if only_target.is_none() {
             self.store.mutate_with(|d| {
                 d.settings.last_cleanup = Some(local_timestamp());
             });
@@ -138,10 +145,11 @@ impl RetentionService for DefaultRetentionService {
         Box::pin(async move { self.execute_plan(None).await })
     }
 
-    fn run_for_connection(
+    fn run_for_endpoint(
         &self,
-        connection_id: u64,
+        source_kind: BackupSourceKind,
+        endpoint_id: u64,
     ) -> Pin<Box<dyn Future<Output = Result<RetentionRunReport, RetentionError>> + Send + '_>> {
-        Box::pin(async move { self.execute_plan(Some(connection_id)).await })
+        Box::pin(async move { self.execute_plan(Some((source_kind, endpoint_id))).await })
     }
 }

@@ -30,7 +30,7 @@ use crate::bridge::crypto::{
 use crate::bridge::protocol::{
     ClientAuth, DIR_C2S, DIR_S2C, EncryptedRequest, EncryptedResponse, PROTOCOL_MAGIC,
     STREAM_CHUNK_SIZE, ServerAuth, ServerHello, read_encrypted_frame, read_plain_frame,
-    write_encrypted_frame, write_plain_frame,
+    write_encrypted_response_frame, write_plain_frame,
 };
 use crate::bridge::{AgentConfig, BridgeError};
 use crate::connection::DbKind;
@@ -107,6 +107,8 @@ pub fn init_agent_config(
         pairing_key: key.clone(),
         bind_addr: bind_addr.unwrap_or(DEFAULT_AGENT_BIND).to_string(),
         allow_ips: Vec::new(),
+        allowed_urls: Vec::new(),
+        allow_client_urls: false,
     };
     let path = data_dir.join(AGENT_CONFIG_FILE);
     let json =
@@ -115,6 +117,22 @@ pub fn init_agent_config(
     f.write_all(json.as_bytes())?;
     f.sync_all()?;
     Ok((path, key, fingerprint))
+}
+
+/// Updates `allowed_urls` inside `data_dir/chronobase-agent.json` preserving `0600` permissions.
+pub fn save_agent_allowed_urls(
+    data_dir: &Path,
+    allowed_urls: &[String],
+) -> Result<(), BridgeError> {
+    let mut cfg = load_agent_config(data_dir, None, Vec::new())?;
+    cfg.allowed_urls = allowed_urls.to_vec();
+    let path = data_dir.join(AGENT_CONFIG_FILE);
+    let json =
+        serde_json::to_string_pretty(&cfg).map_err(|e| BridgeError::Protocol(e.to_string()))?;
+    let mut f = platform::create_private_file(&path)?;
+    f.write_all(json.as_bytes())?;
+    f.sync_all()?;
+    Ok(())
 }
 
 /// Loads [`AgentConfig`] from `data_dir/chronobase-agent.json`, allowing
@@ -134,6 +152,8 @@ pub fn load_agent_config(
             pairing_key: Secret::new(env_key),
             bind_addr: DEFAULT_AGENT_BIND.to_string(),
             allow_ips: Vec::new(),
+            allowed_urls: Vec::new(),
+            allow_client_urls: false,
         }
     } else {
         return Err(BridgeError::Validation(format!(
@@ -203,12 +223,16 @@ pub async fn run_agent_server_with_deps(
                         let tools = Arc::clone(&tools);
                         let runner = Arc::clone(&runner);
                         let allowed = allow_ips.clone();
+                        let allowed_urls = config.allowed_urls.clone();
+                        let allow_client_urls = config.allow_client_urls;
                         tokio::spawn(async move {
                             if let Err(err) = handle_client(
                                 stream,
                                 peer_addr,
                                 master_key,
                                 &allowed,
+                                &allowed_urls,
+                                allow_client_urls,
                                 &replay,
                                 &limiter,
                                 &data_dir,
@@ -242,6 +266,8 @@ async fn handle_client(
     peer_addr: SocketAddr,
     master_key: [u8; 32],
     allow_ips: &[IpAddr],
+    allowed_urls: &[String],
+    allow_client_urls: bool,
     replay: &ReplayGuard,
     limiter: &AuthRateLimiter,
     data_dir: &Path,
@@ -327,6 +353,29 @@ async fn handle_client(
         }
     };
 
+    // Security (B-04): never allow a pairing-key holder to pivot the VPS agent to an
+    // arbitrary database URL unless explicitly opted in or pinned in `allowed_urls`.
+    if !allow_client_urls {
+        let permitted =
+            !allowed_urls.is_empty() && allowed_urls.iter().any(|u| u.trim() == remote_url.trim());
+        if !permitted {
+            let msg = if allowed_urls.is_empty() {
+                "VPS agent has no allowed_urls configured in chronobase-agent.json".to_string()
+            } else {
+                "Requested database URL is not in the VPS agent allowed_urls list".to_string()
+            };
+            let _ = write_encrypted_response_frame(
+                &mut stream,
+                &cipher,
+                DIR_S2C,
+                &mut s2c_seq,
+                &EncryptedResponse::Error(msg.clone()),
+            )
+            .await;
+            return Err(BridgeError::RemoteAgent(msg));
+        }
+    }
+
     // Execute dump inside RAII TempStagingDir so it is ALWAYS deleted on return/drop.
     let staging = TempStagingDir::create(data_dir)?;
     let tool_status = tools.status().await;
@@ -336,7 +385,7 @@ async fn handle_client(
             DbKind::Postgres => {
                 let Some(bin) = tool_status.pg_dump else {
                     let msg = "pg_dump not found on VPS".to_string();
-                    write_encrypted_frame(
+                    write_encrypted_response_frame(
                         &mut stream,
                         &cipher,
                         DIR_S2C,
@@ -355,7 +404,7 @@ async fn handle_client(
                     } else {
                         out.stderr_tail
                     };
-                    write_encrypted_frame(
+                    write_encrypted_response_frame(
                         &mut stream,
                         &cipher,
                         DIR_S2C,
@@ -366,7 +415,7 @@ async fn handle_client(
                     return Err(BridgeError::RemoteAgent(msg));
                 }
 
-                write_encrypted_frame(
+                write_encrypted_response_frame(
                     &mut stream,
                     &cipher,
                     DIR_S2C,
@@ -388,7 +437,7 @@ async fn handle_client(
                 .await?;
 
                 let sha256_hex = hex_encode(&hasher.finalize());
-                write_encrypted_frame(
+                write_encrypted_response_frame(
                     &mut stream,
                     &cipher,
                     DIR_S2C,
@@ -403,7 +452,7 @@ async fn handle_client(
             DbKind::Mongodb => {
                 let Some(bin) = tool_status.mongodump else {
                     let msg = "mongodump not found on VPS".to_string();
-                    write_encrypted_frame(
+                    write_encrypted_response_frame(
                         &mut stream,
                         &cipher,
                         DIR_S2C,
@@ -441,7 +490,7 @@ async fn handle_client(
                     } else {
                         out.stderr_tail
                     };
-                    write_encrypted_frame(
+                    write_encrypted_response_frame(
                         &mut stream,
                         &cipher,
                         DIR_S2C,
@@ -460,7 +509,7 @@ async fn handle_client(
                 for (rel, full_path) in files {
                     hasher.update(rel.as_bytes());
                     hasher.update(b"\0");
-                    write_encrypted_frame(
+                    write_encrypted_response_frame(
                         &mut stream,
                         &cipher,
                         DIR_S2C,
@@ -479,7 +528,7 @@ async fn handle_client(
                     )
                     .await?;
 
-                    write_encrypted_frame(
+                    write_encrypted_response_frame(
                         &mut stream,
                         &cipher,
                         DIR_S2C,
@@ -490,7 +539,7 @@ async fn handle_client(
                 }
 
                 let sha256_hex = hex_encode(&hasher.finalize());
-                write_encrypted_frame(
+                write_encrypted_response_frame(
                     &mut stream,
                     &cipher,
                     DIR_S2C,
@@ -521,7 +570,7 @@ async fn handle_client(
         Err(_) => return Err(BridgeError::TimedOut(TRANSFER_TIMEOUT.as_secs())),
     }
 
-    write_encrypted_frame(
+    write_encrypted_response_frame(
         &mut stream,
         &cipher,
         DIR_S2C,
@@ -552,7 +601,7 @@ async fn stream_file_chunks(
         let slice = &buf[..n];
         hasher.update(slice);
         *total_bytes = total_bytes.saturating_add(n as u64);
-        write_encrypted_frame(
+        write_encrypted_response_frame(
             stream,
             cipher,
             DIR_S2C,

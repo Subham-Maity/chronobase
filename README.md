@@ -149,14 +149,14 @@ Never expose PostgreSQL (`5432`) or MongoDB (`27017`) ports to the public intern
 
 ### 1. Zero-Trust VPS Pull Security Architecture
 
-1. **Cryptographically Random 256-Bit Pairing Key:** Generated via `getrandom` inside `chronobase agent-init` and stored on the VPS in `chronobase-agent.json` with strict **`0600` POSIX permissions**.
-2. **Domain-Separated Key Derivation:** Derives independent 32-byte `auth_key` (HMAC) and `enc_key` (`ChaCha20-Poly1305`) subkeys via domain-tagged SHA-256 (`chronobase-vps-bridge-v1|...`).
+1. **Cryptographically Random 256-Bit Pairing Key:** Generated via `getrandom` inside `chronobase agent-init` and stored on the VPS in `chronobase-agent.json` with strict **`0600` POSIX permissions** (user-entered passphrases >= 24 chars use domain-tagged SHA-256 `CBV1-KEY-DERIVE:`).
+2. **Per-Session Key Derivation:** Derives a fresh 32-byte `ChaCha20-Poly1305` session key per connection via `HMAC-SHA256(master_key, "CBV1-SESSION-KEY" || server_nonce || client_nonce)`.
 3. **Mutual HMAC-SHA256 Challenge-Response (`subtle::ConstantTimeEq`):**
    - Server sends `ServerHello(server_nonce)`.
-   - Client replies with `ClientAuth(client_nonce, timestamp, HMAC(auth_key, server_nonce || client_nonce || ts))`.
-   - Server validates timestamp skew (`+/-60s`), rejects replayed nonces (`ReplayGuard`), verifies HMAC in constant time, and proves identity back with `ServerAuth(HMAC(auth_key, client_nonce || server_nonce))`.
-4. **Brute-Force Lockout & IP Allowlist:** `AuthRateLimiter` tracks failed handshakes per client IP and enforces a lockout after 5 failures; optional `--allow-ip <ip>` rejects non-allowlisted peers immediately on accept.
-5. **Authenticated Encryption (`ChaCha20-Poly1305`):** Every subsequent frame (including your encrypted remote DB URL, chunked `.sql` / BSON files, and deletion acknowledgment) uses unique directional counter nonces (`DIR_C2S` / `DIR_S2C`) preventing cross-direction or replay attacks.
+   - Client replies with `ClientAuth(client_nonce, timestamp, HMAC(master_key, "CBV1-CLIENT-AUTH" || server_nonce || client_nonce || ts))`.
+   - Server validates timestamp skew (`+/-60s`), rejects replayed nonces (`ReplayGuard`), verifies HMAC in constant time, and proves identity back with `ServerAuth(HMAC(master_key, "CBV1-SERVER-AUTH" || client_nonce || server_nonce))`.
+4. **URL Pinning, Brute-Force Lockout & IP Allowlist:** `allowed_urls` (or `--allow-url`) pins which local database URLs the VPS agent is allowed to dump; `AuthRateLimiter` locks out IPs after 5 failed handshakes; `--allow-ip` filters peers on accept.
+5. **Authenticated Encryption & Binary Chunk Framing (`ChaCha20-Poly1305`):** Control frames and raw binary file chunks (`0x01` tag) use unique directional counter nonces (`DIR_C2S` / `DIR_S2C`) preventing cross-direction or replay attacks without JSON byte-array bloat.
 6. **SHA-256 Integrity & Mandatory VPS Cleanup:**
    - The VPS dumps into an isolated temporary `.cb_vps_stage_*` directory, hashes all payload bytes (`SHA-256`), and streams chunks.
    - Only after the client verifies the exact `SHA-256` digest does it send `AckDelete`; the VPS agent wipes `.cb_vps_stage_*` immediately AND via an **RAII `Drop` guard** even on disconnects or timeouts.

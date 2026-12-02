@@ -33,11 +33,11 @@ fn is_within_last_hour(dt: DateTime<Local>, now: DateTime<Local>) -> bool {
 /// - Drops `missing_on_disk` `Success` metadata entries (counting `0` bytes freed).
 pub fn plan_retention<F>(
     entries: &[BackupEntry],
-    policy_for_conn: F,
+    policy_for_endpoint: F,
     now: DateTime<Local>,
 ) -> RetentionPlan
 where
-    F: Fn(u64) -> Option<RetentionPolicy>,
+    F: Fn(BackupSourceKind, u64) -> Option<RetentionPolicy>,
 {
     let mut groups: HashMap<(u64, BackupSourceKind), Vec<&BackupEntry>> = HashMap::new();
     for entry in entries {
@@ -62,7 +62,7 @@ where
     let mut bytes_freed: u64 = 0;
 
     for key in group_keys {
-        let Some(policy) = policy_for_conn(key.0) else {
+        let Some(policy) = policy_for_endpoint(key.1, key.0) else {
             continue;
         };
         if !policy.enabled {
@@ -234,7 +234,7 @@ mod tests {
             max_age_days: None,
             failed_max_age_days: Some(7),
         };
-        let plan = plan_retention(&entries, |_| Some(policy.clone()), now);
+        let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         assert_eq!(plan.to_delete.len(), 1);
         assert_eq!(plan.to_delete[0].id, 3);
         assert_eq!(plan.bytes_freed, 300);
@@ -268,7 +268,7 @@ mod tests {
             max_age_days: Some(30),
             failed_max_age_days: Some(7),
         };
-        let plan = plan_retention(&entries, |_| Some(policy.clone()), now);
+        let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         assert_eq!(plan.to_delete.len(), 1);
         assert_eq!(plan.to_delete[0].id, 2);
         assert_eq!(plan.bytes_freed, 250);
@@ -317,7 +317,7 @@ mod tests {
             max_age_days: Some(14),
             failed_max_age_days: Some(7),
         };
-        let plan = plan_retention(&entries, |_| Some(policy.clone()), now);
+        let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         let ids: Vec<u64> = plan.to_delete.iter().map(|e| e.id).collect();
         assert_eq!(ids, vec![4, 2]);
         assert_eq!(plan.bytes_freed, 375);
@@ -368,7 +368,7 @@ mod tests {
             max_age_days: None,
             failed_max_age_days: Some(7),
         };
-        let plan = plan_retention(&entries, |_| Some(policy.clone()), now);
+        let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         assert_eq!(plan.to_delete.len(), 1);
         assert_eq!(plan.to_delete[0].id, 2);
     }
@@ -410,7 +410,7 @@ mod tests {
             max_age_days: Some(0),
             failed_max_age_days: Some(0),
         };
-        let plan = plan_retention(&entries, |_| Some(policy.clone()), now);
+        let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         assert!(plan.to_delete.is_empty());
     }
 
@@ -441,9 +441,65 @@ mod tests {
             max_age_days: None,
             failed_max_age_days: Some(7),
         };
-        let plan = plan_retention(&entries, |_| Some(policy.clone()), now);
+        let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         assert_eq!(plan.to_delete.len(), 1);
         assert_eq!(plan.to_delete[0].id, 1);
         assert_eq!(plan.bytes_freed, 0);
+    }
+
+    #[test]
+    fn vps_pull_id_does_not_collide_with_direct_connection_id() {
+        let now = fixed_now();
+        let entries = vec![
+            mk_entry(
+                1,
+                1,
+                BackupSourceKind::Direct,
+                BackupStatus::Success,
+                "2026-11-27 10:00:00",
+                100,
+            ),
+            mk_entry(
+                2,
+                1,
+                BackupSourceKind::Direct,
+                BackupStatus::Success,
+                "2026-11-26 10:00:00",
+                100,
+            ),
+            mk_entry(
+                3,
+                1,
+                BackupSourceKind::VpsPull,
+                BackupStatus::Success,
+                "2026-11-27 10:00:00",
+                100,
+            ),
+            mk_entry(
+                4,
+                1,
+                BackupSourceKind::VpsPull,
+                BackupStatus::Success,
+                "2026-11-25 10:00:00",
+                200,
+            ),
+        ];
+        let direct_policy = RetentionPolicy {
+            enabled: true,
+            keep_last: Some(1),
+            max_age_days: None,
+            failed_max_age_days: Some(7),
+        };
+        let plan = plan_retention(
+            &entries,
+            |kind, id| match (kind, id) {
+                (BackupSourceKind::Direct, 1) => Some(direct_policy.clone()),
+                _ => None,
+            },
+            now,
+        );
+        assert_eq!(plan.to_delete.len(), 1);
+        assert_eq!(plan.to_delete[0].id, 2);
+        assert_eq!(plan.to_delete[0].source_kind, BackupSourceKind::Direct);
     }
 }

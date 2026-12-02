@@ -107,6 +107,7 @@ impl ConnectionRepository for StoreConnectionRepository {
                 notes: input.notes.trim().to_string(),
                 created_at: local_timestamp(),
                 retention: input.retention,
+                backup_timeout_secs: input.backup_timeout_secs,
             };
             d.connections.push(conn.clone());
             conn
@@ -131,6 +132,7 @@ impl ConnectionRepository for StoreConnectionRepository {
             existing.url = input.url;
             existing.notes = input.notes.trim().to_string();
             existing.retention = input.retention;
+            existing.backup_timeout_secs = input.backup_timeout_secs;
             Some(existing.clone())
         });
 

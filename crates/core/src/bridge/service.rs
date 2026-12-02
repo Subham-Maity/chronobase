@@ -252,6 +252,9 @@ impl BridgeService for DefaultBridgeService {
             })?;
 
             self.peer_repo.mark_last_pull(peer.id)?;
+            if let Err(err) = self.store.flush_now() {
+                tracing::warn!(error = %err, "immediate store flush after VPS pull failed");
+            }
 
             let mut restored_to_local_db = false;
             if let PullTargetMode::LocalConnection(target_conn_id) = peer.target_mode {

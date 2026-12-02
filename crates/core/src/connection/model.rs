@@ -55,6 +55,9 @@ pub struct Connection {
     /// Optional per-connection backup retention override (`None` = use global policy).
     #[serde(default)]
     pub retention: Option<RetentionPolicy>,
+    /// Optional per-connection backup/restore timeout in seconds (`None` = default 3600s).
+    #[serde(default)]
+    pub backup_timeout_secs: Option<u64>,
 }
 
 /// Input payload for creating a new connection.
@@ -72,6 +75,8 @@ pub struct CreateConnectionInput {
     pub notes: String,
     /// Optional per-connection retention override.
     pub retention: Option<RetentionPolicy>,
+    /// Optional per-connection timeout in seconds.
+    pub backup_timeout_secs: Option<u64>,
 }
 
 /// Input payload for updating an existing connection.
@@ -89,4 +94,6 @@ pub struct UpdateConnectionInput {
     pub notes: String,
     /// Optional per-connection retention override.
     pub retention: Option<RetentionPolicy>,
+    /// Optional per-connection timeout in seconds.
+    pub backup_timeout_secs: Option<u64>,
 }

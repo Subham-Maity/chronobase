@@ -179,6 +179,7 @@ impl JsonStore {
         let data_file = data_dir.join(DATA_FILE_NAME);
         let mut data = load_or_recover(&data_file)?;
         migrate_and_check_backups(&mut data, &backups_dir);
+        cleanup_stale_artifacts(&data_dir, &backups_dir);
 
         let store = Self {
             data_dir,
@@ -369,6 +370,46 @@ fn load_or_recover(data_file: &Path) -> Result<StoreData, StoreError> {
             );
             fs::rename(data_file, &corrupt_path)?;
             Ok(StoreData::default())
+        }
+    }
+}
+
+/// Sweeps orphaned `.part` artifacts under `backups_dir` and stale temp secret/staging files under `data_dir`.
+fn cleanup_stale_artifacts(data_dir: &Path, backups_dir: &Path) {
+    if let Ok(entries) = fs::read_dir(data_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            let path = entry.path();
+            if s.starts_with(".mongodump_cfg_")
+                || s.starts_with(".mongorestore_cfg_")
+                || s.starts_with(".mongosh_wipe_")
+            {
+                let _ = fs::remove_file(&path);
+            } else if s.starts_with(".cb_vps_stage_") && path.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            }
+        }
+    }
+    sweep_part_entries(backups_dir);
+}
+
+fn sweep_part_entries(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if s.ends_with(".part") {
+            if path.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        } else if path.is_dir() {
+            sweep_part_entries(&path);
         }
     }
 }

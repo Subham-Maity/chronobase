@@ -237,8 +237,7 @@ pub fn build_psql_wipe_spec(
             "-v".to_string(),
             "ON_ERROR_STOP=1".to_string(),
             "-c".to_string(),
-            "DROP SCHEMA public CASCADE; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO public;"
-                .to_string(),
+            "DO $$ DECLARE r RECORD; BEGIN FOR r IN (SELECT nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema') LOOP EXECUTE 'DROP SCHEMA IF EXISTS ' || quote_ident(r.nspname) || ' CASCADE'; END LOOP; CREATE SCHEMA public; GRANT ALL ON SCHEMA public TO public; END $$;".to_string(),
         ],
         env,
         timeout,
@@ -291,10 +290,12 @@ pub fn build_mongorestore_spec(
     }
 }
 
-/// Returns `true` if `mongodump`/`mongorestore` stderr indicates `--config` is unsupported.
+/// Returns `true` if `mongodump`/`mongorestore` stderr specifically indicates `--config` is unsupported.
 pub fn is_config_flag_unsupported(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
-    lower.contains("unknown option") || lower.contains("unknown flag") || lower.contains("--config")
+    lower.contains("unknown option")
+        || lower.contains("unknown flag")
+        || lower.contains("unrecognized option")
 }
 
 #[cfg(test)]

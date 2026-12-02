@@ -86,6 +86,7 @@ async fn full_backup_list_and_delete_flow_with_stub_executable() {
             url: Secret::new("postgresql://user:pass123@localhost:5432/mydb"),
             notes: "".into(),
             retention: None,
+            backup_timeout_secs: None,
         })
         .expect("create connection");
 
@@ -151,6 +152,7 @@ async fn opt_in_real_postgres_backup_if_env_set() {
             url: Secret::new(url),
             notes: "".into(),
             retention: None,
+            backup_timeout_secs: None,
         })
         .expect("conn");
     let bk_svc = DefaultBackupService::new(
@@ -185,6 +187,7 @@ async fn opt_in_real_mongo_backup_if_env_set() {
             url: Secret::new(url),
             notes: "".into(),
             retention: None,
+            backup_timeout_secs: None,
         })
         .expect("conn");
     let bk_svc = DefaultBackupService::new(
@@ -218,6 +221,7 @@ async fn retention_deletes_old_files_keeps_newest_and_blocks_path_traversal() {
             url: Secret::new("postgresql://u:p@localhost:5432/ret"),
             notes: "".into(),
             retention: None,
+            backup_timeout_secs: None,
         })
         .expect("conn");
 

@@ -126,6 +126,79 @@ pub async fn read_plain_frame<R: AsyncRead + Unpin, T: for<'de> Deserialize<'de>
     serde_json::from_slice(&buf).map_err(|e| BridgeError::Protocol(e.to_string()))
 }
 
+/// Raw binary tag for `EncryptedResponse::FileChunk` (avoids 3-4x JSON integer-array bloat).
+const TAG_JSON_FRAME: u8 = 0x00;
+const TAG_RAW_FILE_CHUNK: u8 = 0x01;
+
+/// Encrypts and writes an AEAD-protected `EncryptedResponse` frame, using compact raw
+/// binary framing for `FileChunk` and JSON for control frames.
+pub async fn write_encrypted_response_frame<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    cipher: &ChaCha20Poly1305,
+    direction: u8,
+    counter: &mut u64,
+    msg: &EncryptedResponse,
+) -> Result<(), BridgeError> {
+    let plaintext = match msg {
+        EncryptedResponse::FileChunk(bytes) => {
+            let mut buf = Vec::with_capacity(1 + bytes.len());
+            buf.push(TAG_RAW_FILE_CHUNK);
+            buf.extend_from_slice(bytes);
+            buf
+        }
+        other => {
+            let json =
+                serde_json::to_vec(other).map_err(|e| BridgeError::Protocol(e.to_string()))?;
+            let mut buf = Vec::with_capacity(1 + json.len());
+            buf.push(TAG_JSON_FRAME);
+            buf.extend_from_slice(&json);
+            buf
+        }
+    };
+    let ct = encrypt_payload(cipher, direction, *counter, &plaintext)?;
+    *counter = counter
+        .checked_add(1)
+        .ok_or_else(|| BridgeError::Protocol("frame counter overflow".into()))?;
+    if ct.len() > MAX_FRAME_LEN {
+        return Err(BridgeError::Protocol("Encrypted frame too large".into()));
+    }
+    let len = ct.len() as u32;
+    writer.write_all(&len.to_be_bytes()).await?;
+    writer.write_all(&ct).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+/// Reads and decrypts an AEAD-protected `EncryptedResponse` frame, supporting both
+/// compact binary `FileChunk` frames (`0x01`) and JSON control frames (`0x00` or legacy `{`).
+pub async fn read_encrypted_response_frame<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    cipher: &ChaCha20Poly1305,
+    direction: u8,
+    counter: &mut u64,
+) -> Result<EncryptedResponse, BridgeError> {
+    let mut len_buf = [0u8; 4];
+    reader.read_exact(&mut len_buf).await?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len == 0 || len > MAX_FRAME_LEN {
+        return Err(BridgeError::Protocol(format!(
+            "Invalid encrypted frame length: {len}"
+        )));
+    }
+    let mut ct = vec![0u8; len];
+    reader.read_exact(&mut ct).await?;
+    let plaintext = decrypt_payload(cipher, direction, *counter, &ct)?;
+    *counter = counter
+        .checked_add(1)
+        .ok_or_else(|| BridgeError::Protocol("frame counter overflow".into()))?;
+    match plaintext.first().copied() {
+        Some(TAG_RAW_FILE_CHUNK) => Ok(EncryptedResponse::FileChunk(plaintext[1..].to_vec())),
+        Some(TAG_JSON_FRAME) => serde_json::from_slice(&plaintext[1..])
+            .map_err(|e| BridgeError::Protocol(e.to_string())),
+        _ => serde_json::from_slice(&plaintext).map_err(|e| BridgeError::Protocol(e.to_string())),
+    }
+}
+
 /// Encrypts and writes an AEAD-protected JSON frame, incrementing `counter`.
 pub async fn write_encrypted_frame<W: AsyncWrite + Unpin, T: Serialize>(
     writer: &mut W,

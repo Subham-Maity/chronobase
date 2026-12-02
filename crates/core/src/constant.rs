@@ -20,8 +20,8 @@ pub const ALL_GROUPS: &str = "All";
 /// Maximum number of backup history entries retained in the store (matches v1).
 pub const BACKUP_HISTORY_CAP: usize = 500;
 
-/// Maximum time allowed for a backup or restore subprocess (10 minutes).
-pub const BACKUP_TIMEOUT: Duration = Duration::from_secs(600);
+/// Default maximum time allowed for a backup or restore subprocess (1 hour).
+pub const BACKUP_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// Maximum time allowed for a database wipe subprocess (60 seconds).
 pub const WIPE_TIMEOUT: Duration = Duration::from_secs(60);

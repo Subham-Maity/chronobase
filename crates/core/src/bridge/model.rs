@@ -131,4 +131,10 @@ pub struct AgentConfig {
     /// Optional IP allowlist; empty means allow any IP that passes HMAC authentication.
     #[serde(default)]
     pub allow_ips: Vec<String>,
+    /// Pinned database URLs permitted for `PullDump` (prevents arbitrary host pivoting).
+    #[serde(default)]
+    pub allowed_urls: Vec<String>,
+    /// Explicitly allow client-supplied DB URLs even when `allowed_urls` is empty (unsafe).
+    #[serde(default)]
+    pub allow_client_urls: bool,
 }

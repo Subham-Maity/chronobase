@@ -80,6 +80,8 @@ async fn vps_pull_authenticates_encrypts_verifies_sha_and_deletes_remote_staging
         pairing_key: key.clone(),
         bind_addr: addr.clone(),
         allow_ips: vec![],
+        allowed_urls: vec!["postgresql://u:pw@localhost:5432/prod".to_string()],
+        allow_client_urls: false,
     };
 
     let tools: Arc<dyn ToolDiscovery> = Arc::new(StubTools(ToolStatus {
@@ -108,7 +110,21 @@ async fn vps_pull_authenticates_encrypts_verifies_sha_and_deletes_remote_staging
     .expect_err("wrong key must fail");
     assert!(matches!(err, BridgeError::AuthFailed));
 
-    // 2. Valid key pulls encrypted dump into <Group>/<YYYY-MM-DD>/, verifies SHA-256, and deletes VPS staging dir
+    // 2. Unpinned DB URL must be rejected by VPS agent (B-04)
+    let err_url = pull_remote_dump(
+        &local_backups,
+        "ProdGroup",
+        "ProdVPS",
+        &addr,
+        DbKind::Postgres,
+        &Secret::new("postgresql://attacker:pw@10.0.0.5:5432/internal"),
+        &key,
+    )
+    .await
+    .expect_err("unpinned URL must be rejected");
+    assert!(matches!(err_url, BridgeError::RemoteAgent(_)));
+
+    // 3. Valid key + pinned URL pulls encrypted dump into <Group>/<YYYY-MM-DD>/, verifies SHA-256, and deletes VPS staging dir
     let ok = pull_remote_dump(
         &local_backups,
         "ProdGroup",

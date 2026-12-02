@@ -162,6 +162,7 @@ mod tests {
             url: Secret::new("mongodb://localhost:27017/db"),
             notes: "".into(),
             retention: None,
+            backup_timeout_secs: None,
         });
         assert!(matches!(bad, Err(ConnectionError::Validation(_))));
 
@@ -173,6 +174,7 @@ mod tests {
                 url: Secret::new("postgresql://user:pass@localhost:5432/db"),
                 notes: "main".into(),
                 retention: None,
+                backup_timeout_secs: None,
             })
             .expect("create");
         assert_eq!(created.group_name, "Default");

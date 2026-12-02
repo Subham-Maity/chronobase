@@ -5,6 +5,17 @@ All notable changes to ChronoBase will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-02
+
+### Security & Reliability Fixes (Phase 0)
+- **VPS Pull Agent URL Pinning (`B-04`):** `chronobase --agent` now requires target DB URLs to match `allowed_urls` in `chronobase-agent.json` (or `--allow-url <url>`, with explicit `--allow-any-url` opt-in), preventing a leaked pairing key from pivoting to arbitrary hosts.
+- **Compact Binary Chunk Framing (`B-02`):** `EncryptedResponse::FileChunk` now uses raw binary framing (`0x01` + bytes) instead of `serde_json` integer-array serialization, eliminating 3–4x frame expansion on large/binary BSON and SQL transfers.
+- **Strict `--config` Fallback Guard (`B-03`):** `is_config_flag_unsupported` now matches only precise unknown-option errors rather than any stderr containing `"--config"`, preventing unintended password fallback into `--uri=` argv.
+- **Retention Endpoint Keying (`B-01`):** Retention planning and post-backup cleanup now key strictly by `(BackupSourceKind, id)` so VPS peer IDs and direct connection IDs never collide.
+- **Atomic Backup Writes, Immediate Flush & Crash Sweeper (`B-06`, `B-08`):** Dumps write to `*.part`, reject 0-byte outputs, atomically rename on success, flush `chronobase-data.json` immediately after recording, and sweep stale `.part` / `.mongodump_cfg_*` / `.cb_vps_stage_*` leftovers at startup.
+- **Concurrency, Pre-Restore Safety, Wipe & Missed-Run Catch-Up (`B-07`, `B-09`, `B-10`, `B-13`):** Added per-connection async backup locks, automatic pre-restore safety snapshots for `SameDatabase` restores, all-user-schema PostgreSQL wipe, startup missed-cron catch-up, and configurable per-connection timeouts (default raised to 1 hour).
+- **UI & Docs Cleanup (`B-05`, `B-11`, `B-12`):** Removed duplicate Slint callback registrations in `ui/mod.rs`, corrected Dashboard guide text, and aligned `README.md` key-derivation documentation with `CBV1` implementation.
+
 ## [0.4.0] - 2026-11-27
 
 ### Added

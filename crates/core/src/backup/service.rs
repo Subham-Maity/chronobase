@@ -1,10 +1,12 @@
 //! Business logic for backup execution, restore, database wipe, and snapshot deletion.
 
+use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::Local;
 use tokio::sync::Mutex;
@@ -75,6 +77,7 @@ pub struct DefaultBackupService {
     tools: Arc<dyn ToolDiscovery>,
     runner: Arc<dyn CommandRunner>,
     snapshot_op_lock: Arc<Mutex<()>>,
+    conn_locks: std::sync::Mutex<HashMap<u64, Arc<Mutex<()>>>>,
 }
 
 impl DefaultBackupService {
@@ -93,7 +96,20 @@ impl DefaultBackupService {
             tools,
             runner,
             snapshot_op_lock: Arc::new(Mutex::new(())),
+            conn_locks: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    fn conn_lock(&self, connection_id: u64) -> Arc<Mutex<()>> {
+        let mut guard = match self.conn_locks.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        Arc::clone(
+            guard
+                .entry(connection_id)
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
     }
 
     /// Shares an external [`Mutex`] to serialize snapshot restore/migration with retention cleanup.
@@ -103,6 +119,10 @@ impl DefaultBackupService {
     }
 
     async fn run_backup_for_conn(&self, conn: &Connection) -> BackupRunResult {
+        // B-07: serialize concurrent backup attempts for the same connection ID.
+        let conn_mutex = self.conn_lock(conn.id);
+        let _conn_guard = conn_mutex.lock().await;
+
         match self.execute_backup(conn).await {
             Ok((rel_path, size)) => {
                 let entry = self
@@ -119,6 +139,9 @@ impl DefaultBackupService {
                         error_msg: None,
                     })
                     .unwrap_or_else(|e| failed_placeholder(conn, e.to_string()));
+                if let Err(err) = self.store.flush_now() {
+                    tracing::warn!(error = %err, "immediate store flush after backup failed");
+                }
                 tracing::info!(
                     connection_id = conn.id,
                     backup_id = entry.id,
@@ -148,6 +171,9 @@ impl DefaultBackupService {
                         error_msg: Some(msg),
                     })
                     .unwrap_or_else(|e| failed_placeholder(conn, e.to_string()));
+                if let Err(err) = self.store.flush_now() {
+                    tracing::warn!(error = %err, "immediate store flush after failed backup failed");
+                }
                 BackupRunResult {
                     connection_id: conn.id,
                     connection_name: conn.name.clone(),
@@ -164,6 +190,11 @@ impl DefaultBackupService {
         let date_folder = now.format("%Y-%m-%d").to_string();
         let stamp = now.format("%Y%m%d_%H%M%S").to_string();
         let base_name = format!("{name_slug}_{stamp}");
+        let timeout = conn
+            .backup_timeout_secs
+            .filter(|&s| s > 0)
+            .map(Duration::from_secs)
+            .unwrap_or(BACKUP_TIMEOUT);
 
         let target_dir = self
             .store
@@ -180,18 +211,28 @@ impl DefaultBackupService {
                     .pg_dump
                     .ok_or(BackupError::ToolMissing { tool: "pg_dump" })?;
                 let file_name = format!("{base_name}.sql");
+                let part_path = target_dir.join(format!("{file_name}.part"));
                 let full_path = target_dir.join(&file_name);
-                let spec = build_pg_dump_spec(bin, conn.url.expose(), &full_path, BACKUP_TIMEOUT)?;
+                let spec = build_pg_dump_spec(bin, conn.url.expose(), &part_path, timeout)?;
                 let out = self.runner.run(spec).await?;
                 if !out.success {
-                    // Clean up partial dump file on failure.
-                    let _ = fs::remove_file(&full_path);
+                    let _ = fs::remove_file(&part_path);
                     return Err(BackupError::ProcessFailed(non_empty_err(
                         out.stderr_tail,
                         "pg_dump failed",
                     )));
                 }
-                let size = path_size(&full_path);
+                let size = path_size(&part_path);
+                if size == 0 {
+                    let _ = fs::remove_file(&part_path);
+                    return Err(BackupError::ProcessFailed(
+                        "pg_dump exited 0 but produced an empty 0-byte file".to_string(),
+                    ));
+                }
+                if let Ok(f) = fs::File::open(&part_path) {
+                    let _ = f.sync_all();
+                }
+                fs::rename(&part_path, &full_path)?;
                 let rel_path = format!("{group_slug}/{date_folder}/{file_name}");
                 Ok((rel_path, size))
             }
@@ -199,6 +240,7 @@ impl DefaultBackupService {
                 let bin = tool_status
                     .mongodump
                     .ok_or(BackupError::ToolMissing { tool: "mongodump" })?;
+                let part_dir = target_dir.join(format!("{base_name}.part"));
                 let full_dir = target_dir.join(&base_name);
                 let yaml_cfg = format!("uri: \"{}\"\n", escape_yaml(conn.url.expose()));
                 let cfg_file = TempSecretFile::create(
@@ -212,30 +254,33 @@ impl DefaultBackupService {
                     bin.clone(),
                     Some(cfg_file.path()),
                     conn.url.expose(),
-                    &full_dir,
-                    BACKUP_TIMEOUT,
+                    &part_dir,
+                    timeout,
                 );
                 let mut out = self.runner.run(spec).await?;
                 if !out.success && is_config_flag_unsupported(&out.stderr_tail) {
-                    let fallback = build_mongodump_spec(
-                        bin,
-                        None,
-                        conn.url.expose(),
-                        &full_dir,
-                        BACKUP_TIMEOUT,
-                    );
+                    tracing::warn!("mongodump rejected --config; retrying with --uri fallback");
+                    let fallback =
+                        build_mongodump_spec(bin, None, conn.url.expose(), &part_dir, timeout);
                     out = self.runner.run(fallback).await?;
                 }
                 drop(cfg_file);
 
                 if !out.success {
-                    let _ = fs::remove_dir_all(&full_dir);
+                    let _ = fs::remove_dir_all(&part_dir);
                     return Err(BackupError::ProcessFailed(non_empty_err(
                         out.stderr_tail,
                         "mongodump failed",
                     )));
                 }
-                let size = path_size(&full_dir);
+                let size = path_size(&part_dir);
+                if size == 0 {
+                    let _ = fs::remove_dir_all(&part_dir);
+                    return Err(BackupError::ProcessFailed(
+                        "mongodump exited 0 but produced an empty dump directory".to_string(),
+                    ));
+                }
+                fs::rename(&part_dir, &full_dir)?;
                 let rel_path = format!("{group_slug}/{date_folder}/{base_name}");
                 Ok((rel_path, size))
             }
@@ -332,6 +377,17 @@ impl BackupService for DefaultBackupService {
                                     .to_string(),
                             )
                         })?;
+                    // B-09: always take a pre-restore safety snapshot before overwriting live data.
+                    let safety = self.run_backup_for_conn(&conn).await;
+                    if safety.entry.status != BackupStatus::Success {
+                        return Err(BackupError::Validation(format!(
+                            "Pre-restore safety snapshot failed (restore aborted): {}",
+                            safety
+                                .entry
+                                .error_msg
+                                .unwrap_or_else(|| "unknown error".to_string())
+                        )));
+                    }
                     (conn.url, true)
                 }
                 RestoreTarget::DifferentDatabase(url) => {
@@ -627,6 +683,7 @@ mod tests {
                 url: Secret::new("postgresql://u:secretpw@localhost:5432/db"),
                 notes: "".into(),
                 retention: None,
+                backup_timeout_secs: None,
             })
             .expect("conn");
 

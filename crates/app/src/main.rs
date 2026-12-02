@@ -13,7 +13,8 @@ use tracing_subscriber::EnvFilter;
 
 use chronobase_core::backup::{BackupRunResult, BackupStatus};
 use chronobase_core::bridge::{
-    DEFAULT_AGENT_BIND, init_agent_config, load_agent_config, run_agent_server,
+    DEFAULT_AGENT_BIND, agent::save_agent_allowed_urls, init_agent_config, load_agent_config,
+    run_agent_server,
 };
 use chronobase_core::constant::ALL_GROUPS;
 use chronobase_core::platform;
@@ -29,9 +30,12 @@ enum CliAction {
     Agent {
         bind: Option<String>,
         allow_ips: Vec<String>,
+        allow_urls: Vec<String>,
+        allow_any_url: bool,
     },
     AgentInit {
         bind: Option<String>,
+        allow_urls: Vec<String>,
     },
     PullVps {
         target: String,
@@ -60,6 +64,8 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut agent = false;
     let mut bind: Option<String> = None;
     let mut allow_ips: Vec<String> = Vec::new();
+    let mut allow_urls: Vec<String> = Vec::new();
+    let mut allow_any_url = false;
     let mut backup_all = false;
     let mut backup_group: Option<String> = None;
     let mut dry_run = false;
@@ -94,6 +100,13 @@ fn parse_args() -> Result<CliArgs, String> {
                     .ok_or_else(|| "--allow-ip requires an IP address".to_string())?;
                 allow_ips.push(val);
             }
+            "--allow-url" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--allow-url requires a database URL".to_string())?;
+                allow_urls.push(val);
+            }
+            "--allow-any-url" => allow_any_url = true,
             "--data-dir" => {
                 let val = args
                     .next()
@@ -115,13 +128,18 @@ fn parse_args() -> Result<CliArgs, String> {
     }
 
     let action = if agent {
-        CliAction::Agent { bind, allow_ips }
+        CliAction::Agent {
+            bind,
+            allow_ips,
+            allow_urls,
+            allow_any_url,
+        }
     } else if headless {
         CliAction::Headless
     } else if let Some(cmd) = positional.first() {
         match cmd.as_str() {
             "list" => CliAction::List,
-            "agent-init" => CliAction::AgentInit { bind },
+            "agent-init" => CliAction::AgentInit { bind, allow_urls },
             "pull" => {
                 let target = positional
                     .get(1)
@@ -192,6 +210,8 @@ fn print_help() {
            --agent                  Run the secure VPS Pull Agent TCP server\n  \
            --bind <host:port>       Override VPS agent listen address (default: {DEFAULT_AGENT_BIND})\n  \
            --allow-ip <ip>          Allowlist client IP for --agent (repeatable)\n  \
+           --allow-url <url>        Pin allowed DB URL for agent-init / --agent (repeatable)\n  \
+           --allow-any-url          Allow client-supplied DB URLs on --agent (unsafe)\n  \
            --data-dir <path>        Override data directory (or set CHRONOBASE_HOME)\n  \
            -h, --help               Print this help message\n  \
            -V, --version            Print version",
@@ -313,8 +333,11 @@ fn run_cli_backup(state: Arc<AppState>, group: &str) -> ExitCode {
                     .filter(|r| r.entry.status == BackupStatus::Success)
                 {
                     if seen.insert(r.connection_id)
-                        && let Err(e) =
-                            rt.block_on(state.retention_service.run_for_connection(r.connection_id))
+                        && let Err(e) = rt.block_on(
+                            state
+                                .retention_service
+                                .run_for_endpoint(r.entry.source_kind, r.connection_id),
+                        )
                     {
                         eprintln!("Warning: post-backup retention failed: {e}");
                     }
@@ -406,9 +429,18 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
-fn run_cli_agent_init(data_dir: &std::path::Path, bind: Option<&str>) -> ExitCode {
+fn run_cli_agent_init(
+    data_dir: &std::path::Path,
+    bind: Option<&str>,
+    allow_urls: Vec<String>,
+) -> ExitCode {
     match init_agent_config(data_dir, bind) {
         Ok((path, key, fingerprint)) => {
+            if !allow_urls.is_empty()
+                && let Err(e) = save_agent_allowed_urls(data_dir, &allow_urls)
+            {
+                eprintln!("Warning: failed to save allowed_urls: {e}");
+            }
             let bind_str = bind.unwrap_or(DEFAULT_AGENT_BIND);
             println!("ChronoBase VPS Agent initialized: {}", path.display());
             println!("Bind address:        {bind_str}");
@@ -421,6 +453,9 @@ fn run_cli_agent_init(data_dir: &std::path::Path, bind: Option<&str>) -> ExitCod
                 "  chronobase --agent --bind {bind_str} --data-dir {}",
                 data_dir.display()
             );
+            println!(
+                "Note: Pin allowed DB URLs via --allow-url <url> or `allowed_urls` in chronobase-agent.json."
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -430,14 +465,26 @@ fn run_cli_agent_init(data_dir: &std::path::Path, bind: Option<&str>) -> ExitCod
     }
 }
 
-fn run_cli_agent(data_dir: PathBuf, bind: Option<String>, allow_ips: Vec<String>) -> ExitCode {
-    let config = match load_agent_config(&data_dir, bind.as_deref(), allow_ips) {
+fn run_cli_agent(
+    data_dir: PathBuf,
+    bind: Option<String>,
+    allow_ips: Vec<String>,
+    allow_urls: Vec<String>,
+    allow_any_url: bool,
+) -> ExitCode {
+    let mut config = match load_agent_config(&data_dir, bind.as_deref(), allow_ips) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::FAILURE;
         }
     };
+    if !allow_urls.is_empty() {
+        config.allowed_urls = allow_urls;
+    }
+    if allow_any_url {
+        config.allow_client_urls = true;
+    }
 
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -633,11 +680,16 @@ fn main() -> ExitCode {
     };
 
     match parsed.action {
-        CliAction::AgentInit { bind } => {
-            return run_cli_agent_init(&data_dir, bind.as_deref());
+        CliAction::AgentInit { bind, allow_urls } => {
+            return run_cli_agent_init(&data_dir, bind.as_deref(), allow_urls);
         }
-        CliAction::Agent { bind, allow_ips } => {
-            return run_cli_agent(data_dir, bind, allow_ips);
+        CliAction::Agent {
+            bind,
+            allow_ips,
+            allow_urls,
+            allow_any_url,
+        } => {
+            return run_cli_agent(data_dir, bind, allow_ips, allow_urls, allow_any_url);
         }
         _ => {}
     }
