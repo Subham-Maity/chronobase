@@ -1,7 +1,7 @@
 <div align="center">
 
 # ChronoBase
-### Back up, encrypt, migrate, and verify PostgreSQL, MongoDB, MySQL, SQLite, and Redis across local, VPS, and S3 in one ~5 MB Rust app. Zero cloud fees, zero open DB ports, S3 Object Lock, and 1-click Forensic Freeze.
+### One simple 5 MB Rust app to back up, encrypt, restore, and move your databases across your PC, servers, and cloud S3. No monthly fees.
 
 ## [Guide with Steps](./GUIDE.md)
 
