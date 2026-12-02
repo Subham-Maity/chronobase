@@ -237,6 +237,10 @@ COMMANDS:
   backup --all             Run backups for all connections (exit 0 if all succeed, 1 on any failure)
   backup --group <name>    Run backups for a specific group
   cleanup [--dry-run]      Run backup retention cleanup (or preview without deleting)
+  scrub                    Verify SHA-256 manifests across all stored snapshots
+  pin / unpin <id>         Set or clear legal-hold pin on a snapshot
+  freeze                   Activate Forensic Freeze mode and pin evidence snapshots
+  drill <id> <url>         Restore snapshot into a scratch DB and measure RTO
   service <action>         Manage native headless OS service (install|uninstall|status)
   list                     List connections (masked URLs), schedules, and recent backups
   agent-init               Generate 256-bit VPS pairing key and chronobase-agent.json (0600)

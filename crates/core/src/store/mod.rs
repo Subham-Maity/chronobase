@@ -5,6 +5,8 @@
 //! binary tiny, avoids native C/SQLite dependencies, and maintains 100% data
 //! compatibility with ChronoBase v1.
 
+pub mod audit;
 pub mod json_store;
 
+pub use audit::append_audit_event;
 pub use json_store::{AppSettings, JsonStore, Seq, StoreData, StoreError, local_timestamp};

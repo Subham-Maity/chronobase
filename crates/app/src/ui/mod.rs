@@ -496,6 +496,7 @@ fn wire_callbacks(
                         keep_last,
                         max_age_days,
                         failed_max_age_days: Some(7),
+                        gfs: None,
                     })
                 } else {
                     None
@@ -764,6 +765,7 @@ fn wire_callbacks(
                 );
                 w.set_restore_mode("same".into());
                 w.set_restore_other_url("".into());
+                w.set_restore_partial_objects("".into());
                 w.set_restore_confirm_input("".into());
                 w.set_restore_busy(false);
                 w.set_restore_modal_open(true);
@@ -773,14 +775,26 @@ fn wire_callbacks(
     {
         let rt = Rc::clone(rt);
         let weak = window.as_weak();
-        window.on_submit_restore(move |id, mode, other_url| {
+        window.on_submit_restore(move |id, mode, other_url, partial_objects| {
             if let Some(w) = weak.upgrade() {
                 w.set_restore_busy(true);
             }
             let target = if mode == "same" {
                 RestoreTarget::SameDatabase
             } else {
-                RestoreTarget::DifferentDatabase(Secret::new(other_url.to_string()))
+                let objs: Vec<String> = partial_objects
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if objs.is_empty() {
+                    RestoreTarget::DifferentDatabase(Secret::new(other_url.to_string()))
+                } else {
+                    RestoreTarget::PartialDifferentDatabase {
+                        url: Secret::new(other_url.to_string()),
+                        objects: objs,
+                    }
+                }
             };
             rt.send(AppCommand::RestoreBackup {
                 backup_id: id as u64,
@@ -962,6 +976,8 @@ fn wire_callbacks(
                     secret_key: String::new(),
                     force_path_style: true,
                     local_cache_limit_mb: None,
+                    object_lock_mode: None,
+                    object_lock_days: None,
                 },
                 s3_secret_key,
             });
@@ -1014,6 +1030,33 @@ fn wire_callbacks(
         let rt = Rc::clone(rt);
         window.on_uninstall_service(move || {
             rt.send(AppCommand::UninstallService);
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_toggle_pin(move |id, pinned| {
+            rt.send(AppCommand::TogglePinBackup {
+                backup_id: id as u64,
+                pinned,
+            });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_run_scrub(move || {
+            rt.send(AppCommand::RunBitRotScrub);
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_activate_forensic_freeze(move || {
+            rt.send(AppCommand::ForensicFreeze);
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        window.on_clear_forensic_freeze(move || {
+            rt.send(AppCommand::ClearForensicFreeze);
         });
     }
     {
@@ -2175,6 +2218,106 @@ async fn handle_command(
                 Err(e) => show_toast(weak, e.to_string(), ToastKind::Error),
             }
         }
+        AppCommand::TogglePinBackup { backup_id, pinned } => {
+            match state.backup_service.set_pinned(backup_id, pinned) {
+                Ok(entry) => {
+                    chronobase_core::store::append_audit_event(
+                        state.store.data_dir(),
+                        if pinned { "pin_backup" } else { "unpin_backup" },
+                        &format!("backup_id={}", entry.id),
+                    );
+                    show_toast(
+                        weak,
+                        if pinned {
+                            format!("Pinned snapshot #{} (legal hold)", entry.id)
+                        } else {
+                            format!("Unpinned snapshot #{}", entry.id)
+                        },
+                        ToastKind::Success,
+                    );
+                    refresh_all_views(&state, weak, filters).await;
+                }
+                Err(e) => show_toast(weak, e.to_string(), ToastKind::Error),
+            }
+        }
+        AppCommand::ForensicFreeze => {
+            show_toast(
+                weak,
+                "Activating Forensic Freeze and capturing evidence snapshots...".to_string(),
+                ToastKind::Info,
+            );
+            match state.backup_service.forensic_freeze().await {
+                Ok(results) => {
+                    chronobase_core::store::append_audit_event(
+                        state.store.data_dir(),
+                        "forensic_freeze",
+                        &format!("snapshots={}", results.len()),
+                    );
+                    show_toast(
+                        weak,
+                        format!(
+                            "Forensic Freeze ACTIVE — {} evidence snapshots pinned",
+                            results.len()
+                        ),
+                        ToastKind::Success,
+                    );
+                    refresh_all_views(&state, weak, filters).await;
+                }
+                Err(e) => show_toast(weak, e.to_string(), ToastKind::Error),
+            }
+        }
+        AppCommand::ClearForensicFreeze => {
+            state.store.mutate_with(|d| {
+                d.settings.forensic_freeze = false;
+            });
+            let _ = state.store.flush_now();
+            chronobase_core::store::append_audit_event(
+                state.store.data_dir(),
+                "clear_forensic_freeze",
+                "cleared",
+            );
+            show_toast(
+                weak,
+                "Forensic Freeze cleared (pinned evidence snapshots remain protected)".to_string(),
+                ToastKind::Info,
+            );
+            refresh_all_views(&state, weak, filters).await;
+        }
+        AppCommand::RunBitRotScrub => {
+            let repo =
+                chronobase_core::backup::StoreBackupRepository::new(Arc::clone(&state.store));
+            let report = chronobase_core::backup::scrub_all_backups(&state.store, &repo);
+            chronobase_core::store::append_audit_event(
+                state.store.data_dir(),
+                "bit_rot_scrub",
+                &format!(
+                    "checked={} ok={} missing={} corrupted={}",
+                    report.checked,
+                    report.verified_ok,
+                    report.missing,
+                    report.corrupted.len()
+                ),
+            );
+            if report.corrupted.is_empty() {
+                show_toast(
+                    weak,
+                    format!(
+                        "Scrub OK: {} verified, {} legacy, {} missing",
+                        report.verified_ok, report.no_manifest, report.missing
+                    ),
+                    ToastKind::Success,
+                );
+            } else {
+                show_toast(
+                    weak,
+                    format!(
+                        "BIT-ROT ALERT: {} corrupted snapshot(s) detected!",
+                        report.corrupted.len()
+                    ),
+                    ToastKind::Error,
+                );
+            }
+        }
     }
 }
 
@@ -2324,6 +2467,13 @@ async fn refresh_all_views(
     bridge::push_vps_peers(weak, all_peers, &all_conns);
     setup::push_tools(weak, tools);
     setup::push_settings_and_service(weak, &settings);
+    let freeze = settings.forensic_freeze;
+    let weak_freeze = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = weak_freeze.upgrade() {
+            w.set_forensic_freeze(freeze);
+        }
+    });
 }
 
 fn next_group_option(current: Option<&str>, groups: &[String]) -> Option<String> {
@@ -2381,6 +2531,7 @@ fn build_retention_from_ui(
         keep_last: parse_opt_u32(keep_last)?,
         max_age_days: parse_opt_u32(max_age)?,
         failed_max_age_days: parse_opt_u32(failed_age)?,
+        gfs: None,
     };
     let frequency = match freq_kind {
         "weekly" => CleanupFrequency::Weekly,

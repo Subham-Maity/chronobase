@@ -338,6 +338,9 @@ impl BridgeService for DefaultBridgeService {
                                 compressed: false,
                                 verified: false,
                                 log_file: None,
+                                pinned: false,
+                                forensic_evidence: false,
+                                anomaly_warning: None,
                                 missing_on_disk: false,
                             },
                         });

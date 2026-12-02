@@ -44,6 +44,12 @@ pub struct S3Config {
     /// Optional local cache cap in MB after offsite upload (`None` = keep all locally).
     #[serde(default)]
     pub local_cache_limit_mb: Option<u64>,
+    /// Optional S3 Object Lock mode (`"GOVERNANCE"` or `"COMPLIANCE"`).
+    #[serde(default)]
+    pub object_lock_mode: Option<String>,
+    /// Optional S3 Object Lock retention period in days.
+    #[serde(default)]
+    pub object_lock_days: Option<u32>,
 }
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<Vec<u8>, OffsiteError> {
@@ -213,6 +219,19 @@ pub async fn upload_file_to_s3(
     for (k, v) in headers {
         cmd.arg("-H");
         cmd.arg(format!("{k}: {v}"));
+    }
+    if let (Some(mode), Some(days)) = (&cfg.object_lock_mode, cfg.object_lock_days)
+        && !mode.trim().is_empty()
+        && days > 0
+    {
+        let retain_until = (Utc::now() + chrono::Duration::days(i64::from(days)))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        cmd.arg("-H")
+            .arg(format!("x-amz-object-lock-mode: {}", mode.trim()));
+        cmd.arg("-H").arg(format!(
+            "x-amz-object-lock-retain-until-date: {retain_until}"
+        ));
     }
     cmd.arg(&url);
 

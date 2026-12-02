@@ -50,6 +50,15 @@ pub trait BackupRepository: Send + Sync {
     /// by evicting the oldest `Failed` entries first (never dropping `Success` entries).
     fn record(&self, input: RecordBackupInput) -> Result<BackupEntry, BackupError>;
 
+    /// Sets or clears the legal-hold `pinned` flag on a backup entry.
+    fn set_pinned(&self, id: u64, pinned: bool) -> Result<BackupEntry, BackupError>;
+
+    /// Marks a backup entry as forensic evidence and pins it.
+    fn mark_forensic_evidence(&self, id: u64) -> Result<(), BackupError>;
+
+    /// Attaches an anomaly warning message to a recorded backup entry.
+    fn set_anomaly_warning(&self, id: u64, warning: Option<String>) -> Result<(), BackupError>;
+
     /// Removes a backup entry by ID from history.
     fn delete(&self, id: u64) -> Result<(), BackupError>;
 }
@@ -97,6 +106,9 @@ impl BackupRepository for StoreBackupRepository {
                 compressed: input.compressed,
                 verified: input.verified,
                 log_file: input.log_file,
+                pinned: false,
+                forensic_evidence: false,
+                anomaly_warning: None,
                 missing_on_disk: false,
             };
             d.backups.insert(0, entry.clone());
@@ -124,6 +136,48 @@ impl BackupRepository for StoreBackupRepository {
             entry
         });
         Ok(entry)
+    }
+
+    fn set_pinned(&self, id: u64, pinned: bool) -> Result<BackupEntry, BackupError> {
+        let updated = self.store.mutate_with(|d| {
+            let entry = d.backups.iter_mut().find(|b| b.id == id)?;
+            entry.pinned = pinned;
+            Some(entry.clone())
+        });
+        updated.ok_or(BackupError::NotFound(id))
+    }
+
+    fn mark_forensic_evidence(&self, id: u64) -> Result<(), BackupError> {
+        let found = self.store.mutate_with(|d| {
+            if let Some(entry) = d.backups.iter_mut().find(|b| b.id == id) {
+                entry.pinned = true;
+                entry.forensic_evidence = true;
+                true
+            } else {
+                false
+            }
+        });
+        if found {
+            Ok(())
+        } else {
+            Err(BackupError::NotFound(id))
+        }
+    }
+
+    fn set_anomaly_warning(&self, id: u64, warning: Option<String>) -> Result<(), BackupError> {
+        let found = self.store.mutate_with(|d| {
+            if let Some(entry) = d.backups.iter_mut().find(|b| b.id == id) {
+                entry.anomaly_warning = warning;
+                true
+            } else {
+                false
+            }
+        });
+        if found {
+            Ok(())
+        } else {
+            Err(BackupError::NotFound(id))
+        }
     }
 
     fn delete(&self, id: u64) -> Result<(), BackupError> {

@@ -266,6 +266,78 @@ pub fn build_pg_restore_spec(
     })
 }
 
+/// Builds a `pg_restore` [`CommandSpec`] restoring only specific tables (`--table=<name>`).
+pub fn build_pg_restore_partial_spec(
+    pg_restore_bin: PathBuf,
+    raw_url: &str,
+    input_path: &Path,
+    tables: &[String],
+    timeout: Duration,
+) -> Result<CommandSpec, BackupError> {
+    let (clean_url, password) = split_postgres_url(raw_url)
+        .map_err(|e| BackupError::Validation(format!("Invalid PostgreSQL URL: {e}")))?;
+
+    let mut env = Vec::new();
+    if let Some(pass) = password {
+        env.push(("PGPASSWORD".to_string(), pass));
+    }
+
+    let mut args = vec![
+        "--clean".to_string(),
+        "--if-exists".to_string(),
+        "--no-owner".to_string(),
+        "-d".to_string(),
+        clean_url,
+    ];
+    for tbl in tables {
+        let t = tbl.trim();
+        if !t.is_empty() {
+            args.push(format!("--table={t}"));
+        }
+    }
+    args.push(input_path.to_string_lossy().into_owned());
+
+    Ok(CommandSpec {
+        program: pg_restore_bin,
+        args,
+        env,
+        timeout,
+    })
+}
+
+/// Builds a `pg_basebackup` [`CommandSpec`] for PostgreSQL PITR physical base backups (`-Ft -z -X stream`).
+pub fn build_pg_basebackup_spec(
+    pg_basebackup_bin: PathBuf,
+    raw_url: &str,
+    output_dir: &Path,
+    timeout: Duration,
+) -> Result<CommandSpec, BackupError> {
+    let (clean_url, password) = split_postgres_url(raw_url)
+        .map_err(|e| BackupError::Validation(format!("Invalid PostgreSQL URL: {e}")))?;
+
+    let mut env = Vec::new();
+    if let Some(pass) = password {
+        env.push(("PGPASSWORD".to_string(), pass));
+    }
+
+    Ok(CommandSpec {
+        program: pg_basebackup_bin,
+        args: vec![
+            "-d".to_string(),
+            clean_url,
+            "-D".to_string(),
+            output_dir.to_string_lossy().into_owned(),
+            "-Ft".to_string(),
+            "-z".to_string(),
+            "-X".to_string(),
+            "stream".to_string(),
+            "--checkpoint=fast".to_string(),
+        ],
+        env,
+        timeout,
+    })
+}
+
 /// Builds a `pg_restore --list` [`CommandSpec`] for post-backup structural verification.
 pub fn build_pg_restore_verify_spec(
     pg_restore_bin: PathBuf,

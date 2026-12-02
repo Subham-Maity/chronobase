@@ -322,6 +322,7 @@ async fn retention_deletes_old_files_keeps_newest_and_blocks_path_traversal() {
                 keep_last: Some(1),
                 max_age_days: None,
                 failed_max_age_days: Some(7),
+                gfs: None,
             },
             CleanupFrequency::Daily,
         )

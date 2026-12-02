@@ -111,6 +111,10 @@ impl ConnectionRepository for StoreConnectionRepository {
                 pg_format: input.pg_format,
                 pg_jobs: input.pg_jobs,
                 include_globals: input.include_globals,
+                read_replica_url: None,
+                tls_ca_cert: None,
+                mongo_oplog: false,
+                ssh_tunnel: None,
             };
             d.connections.push(conn.clone());
             conn

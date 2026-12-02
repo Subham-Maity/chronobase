@@ -1,12 +1,12 @@
 //! Pure, IO-free backup retention planner.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone};
 
 use crate::backup::{BackupEntry, BackupSourceKind, BackupStatus};
 use crate::retention::model::{
-    RetentionCandidate, RetentionPlan, RetentionPolicy, RetentionReason,
+    GfsPolicy, RetentionCandidate, RetentionPlan, RetentionPolicy, RetentionReason,
 };
 
 /// Parses a `YYYY-MM-DD HH:MM:SS` local timestamp string.
@@ -98,9 +98,23 @@ where
             .collect();
         valid_success.sort_by(|(a, a_dt), (b, b_dt)| b_dt.cmp(a_dt).then_with(|| b.id.cmp(&a.id)));
 
+        let gfs_protected = policy
+            .gfs
+            .as_ref()
+            .map(|g| compute_gfs_protected(&valid_success, g))
+            .unwrap_or_default();
+
         for (idx, (entry, dt)) in valid_success.into_iter().enumerate() {
             // Invariant: NEVER delete the newest Success snapshot of each group.
             if idx == 0 {
+                continue;
+            }
+            // Invariant: NEVER delete legal-hold / pinned or forensic-evidence snapshots.
+            if entry.pinned || entry.forensic_evidence {
+                continue;
+            }
+            // Invariant: NEVER delete snapshots protected by GFS calendar buckets.
+            if gfs_protected.contains(&entry.id) {
                 continue;
             }
             // Invariant: Never delete a snapshot created within the last hour.
@@ -162,6 +176,39 @@ where
     }
 }
 
+fn compute_gfs_protected(
+    sorted_newest_first: &[(&BackupEntry, DateTime<Local>)],
+    gfs: &GfsPolicy,
+) -> HashSet<u64> {
+    let mut protected = HashSet::new();
+    let buckets: [(&Option<u32>, &str); 5] = [
+        (&gfs.keep_hourly, "%Y-%m-%d %H"),
+        (&gfs.keep_daily, "%Y-%m-%d"),
+        (&gfs.keep_weekly, "%G-W%V"),
+        (&gfs.keep_monthly, "%Y-%m"),
+        (&gfs.keep_yearly, "%Y"),
+    ];
+    for (limit_opt, fmt) in buckets {
+        let Some(limit) = *limit_opt else {
+            continue;
+        };
+        if limit == 0 {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        for (entry, dt) in sorted_newest_first {
+            let key = dt.format(fmt).to_string();
+            if seen.insert(key) {
+                protected.insert(entry.id);
+                if seen.len() >= limit as usize {
+                    break;
+                }
+            }
+        }
+    }
+    protected
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,6 +242,9 @@ mod tests {
             compressed: false,
             verified: false,
             log_file: None,
+            pinned: false,
+            forensic_evidence: false,
+            anomaly_warning: None,
             missing_on_disk: false,
         }
     }
@@ -237,6 +287,7 @@ mod tests {
             keep_last: Some(2),
             max_age_days: None,
             failed_max_age_days: Some(7),
+            gfs: None,
         };
         let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         assert_eq!(plan.to_delete.len(), 1);
@@ -271,6 +322,7 @@ mod tests {
             keep_last: None,
             max_age_days: Some(30),
             failed_max_age_days: Some(7),
+            gfs: None,
         };
         let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         assert_eq!(plan.to_delete.len(), 1);
@@ -320,6 +372,7 @@ mod tests {
             keep_last: Some(2),
             max_age_days: Some(14),
             failed_max_age_days: Some(7),
+            gfs: None,
         };
         let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         let ids: Vec<u64> = plan.to_delete.iter().map(|e| e.id).collect();
@@ -371,6 +424,7 @@ mod tests {
             keep_last: Some(1),
             max_age_days: None,
             failed_max_age_days: Some(7),
+            gfs: None,
         };
         let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         assert_eq!(plan.to_delete.len(), 1);
@@ -413,6 +467,7 @@ mod tests {
             keep_last: Some(1),
             max_age_days: Some(0),
             failed_max_age_days: Some(0),
+            gfs: None,
         };
         let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         assert!(plan.to_delete.is_empty());
@@ -444,6 +499,7 @@ mod tests {
             keep_last: Some(5),
             max_age_days: None,
             failed_max_age_days: Some(7),
+            gfs: None,
         };
         let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
         assert_eq!(plan.to_delete.len(), 1);
@@ -493,6 +549,7 @@ mod tests {
             keep_last: Some(1),
             max_age_days: None,
             failed_max_age_days: Some(7),
+            gfs: None,
         };
         let plan = plan_retention(
             &entries,
@@ -505,5 +562,66 @@ mod tests {
         assert_eq!(plan.to_delete.len(), 1);
         assert_eq!(plan.to_delete[0].id, 2);
         assert_eq!(plan.to_delete[0].source_kind, BackupSourceKind::Direct);
+    }
+
+    #[test]
+    fn pinned_and_gfs_buckets_are_never_deleted() {
+        let now = fixed_now();
+        let mut pinned_entry = mk_entry(
+            2,
+            1,
+            BackupSourceKind::Direct,
+            BackupStatus::Success,
+            "2026-10-01 10:00:00",
+            500,
+        );
+        pinned_entry.pinned = true;
+
+        let entries = vec![
+            mk_entry(
+                1,
+                1,
+                BackupSourceKind::Direct,
+                BackupStatus::Success,
+                "2026-11-27 10:00:00",
+                500,
+            ),
+            pinned_entry,
+            mk_entry(
+                3,
+                1,
+                BackupSourceKind::Direct,
+                BackupStatus::Success,
+                "2026-11-26 10:00:00",
+                500,
+            ),
+            mk_entry(
+                4,
+                1,
+                BackupSourceKind::Direct,
+                BackupStatus::Success,
+                "2026-11-26 08:00:00",
+                500,
+            ),
+        ];
+
+        let policy = RetentionPolicy {
+            enabled: true,
+            keep_last: Some(1),
+            max_age_days: None,
+            failed_max_age_days: Some(7),
+            gfs: Some(GfsPolicy {
+                keep_hourly: None,
+                keep_daily: Some(2),
+                keep_weekly: None,
+                keep_monthly: None,
+                keep_yearly: None,
+            }),
+        };
+        let plan = plan_retention(&entries, |_, _| Some(policy.clone()), now);
+        // Entry 1 is newest; Entry 2 is pinned; Entry 3 is newest of day 2026-11-26 (GFS daily=2).
+        // Only Entry 4 (same day as 3, older) should be deleted.
+        assert_eq!(plan.to_delete.len(), 1);
+        assert_eq!(plan.to_delete[0].id, 4);
     }
 }

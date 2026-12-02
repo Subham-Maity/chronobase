@@ -45,6 +45,16 @@ enum CliAction {
     Cleanup {
         dry_run: bool,
     },
+    Scrub,
+    Pin {
+        backup_id: u64,
+        pinned: bool,
+    },
+    Freeze,
+    Drill {
+        backup_id: u64,
+        scratch_url: String,
+    },
     Service {
         subcommand: String,
     },
@@ -160,6 +170,43 @@ fn parse_args() -> Result<CliArgs, String> {
                 }
             }
             "cleanup" => CliAction::Cleanup { dry_run },
+            "scrub" => CliAction::Scrub,
+            "pin" => {
+                let id: u64 = positional
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| "Usage: chronobase pin <backup-id>".to_string())?;
+                CliAction::Pin {
+                    backup_id: id,
+                    pinned: true,
+                }
+            }
+            "unpin" => {
+                let id: u64 = positional
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| "Usage: chronobase unpin <backup-id>".to_string())?;
+                CliAction::Pin {
+                    backup_id: id,
+                    pinned: false,
+                }
+            }
+            "freeze" => CliAction::Freeze,
+            "drill" => {
+                let id: u64 = positional
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| {
+                        "Usage: chronobase drill <backup-id> <scratch-db-url>".to_string()
+                    })?;
+                let url = positional.get(2).cloned().ok_or_else(|| {
+                    "Usage: chronobase drill <backup-id> <scratch-db-url>".to_string()
+                })?;
+                CliAction::Drill {
+                    backup_id: id,
+                    scratch_url: url,
+                }
+            }
             "service" => {
                 let sub = positional.get(1).cloned().ok_or_else(|| {
                     "Usage: chronobase service <install|uninstall|status>".to_string()
@@ -210,6 +257,10 @@ fn print_help() {
            backup --all             Run backups for all connections\n  \
            backup --group <name>    Run backups for a specific group\n  \
            cleanup [--dry-run]      Run backup retention cleanup (or preview with --dry-run)\n  \
+           scrub                    Verify SHA-256 manifests across all stored snapshots\n  \
+           pin / unpin <id>         Set or clear legal-hold pin on a snapshot\n  \
+           freeze                   Activate Forensic Freeze mode and pin evidence snapshots\n  \
+           drill <id> <url>         Restore snapshot into a scratch DB and measure RTO\n  \
            service <action>         Manage native headless OS service (install|uninstall|status)\n  \
            list                     List connections, schedules, and recent backups\n  \
            agent-init               Generate VPS pairing key and chronobase-agent.json (0600)\n  \
@@ -721,6 +772,13 @@ fn main() -> ExitCode {
         CliAction::BackupAll => run_cli_backup(state, ALL_GROUPS),
         CliAction::BackupGroup(group) => run_cli_backup(state, &group),
         CliAction::Cleanup { dry_run } => run_cli_cleanup(state, dry_run),
+        CliAction::Scrub => run_cli_scrub(&state),
+        CliAction::Pin { backup_id, pinned } => run_cli_pin(&state, backup_id, pinned),
+        CliAction::Freeze => run_cli_freeze(state),
+        CliAction::Drill {
+            backup_id,
+            scratch_url,
+        } => run_cli_drill(state, backup_id, &scratch_url),
         CliAction::Headless => run_headless(state),
         CliAction::Gui { start_in_tray } => ui::run_gui(state, start_in_tray),
         CliAction::Help
@@ -728,6 +786,135 @@ fn main() -> ExitCode {
         | CliAction::AgentInit { .. }
         | CliAction::Agent { .. }
         | CliAction::Service { .. } => ExitCode::SUCCESS,
+    }
+}
+
+fn run_cli_scrub(state: &AppState) -> ExitCode {
+    let repo = chronobase_core::backup::StoreBackupRepository::new(Arc::clone(&state.store));
+    let report = chronobase_core::backup::scrub_all_backups(&state.store, &repo);
+    println!(
+        "Scrub complete: checked={}, ok={}, no_manifest={}, missing={}, corrupted={}",
+        report.checked,
+        report.verified_ok,
+        report.no_manifest,
+        report.missing,
+        report.corrupted.len()
+    );
+    for fail in &report.corrupted {
+        eprintln!(
+            "CORRUPT #{} ({}): {}",
+            fail.backup_id, fail.file_path, fail.reason
+        );
+    }
+    if report.corrupted.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn run_cli_pin(state: &AppState, backup_id: u64, pinned: bool) -> ExitCode {
+    match state.backup_service.set_pinned(backup_id, pinned) {
+        Ok(entry) => {
+            println!(
+                "Snapshot #{} ({}) is now {}",
+                entry.id,
+                entry.connection_name,
+                if entry.pinned {
+                    "PINNED (legal hold)"
+                } else {
+                    "unpinned"
+                }
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Failed to update pin: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_cli_freeze(state: Arc<AppState>) -> ExitCode {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Runtime error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let res = rt.block_on(state.backup_service.forensic_freeze());
+    match res {
+        Ok(results) => {
+            println!(
+                "FORENSIC FREEZE ACTIVE: {} evidence snapshots captured & pinned.",
+                results.len()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("Forensic freeze failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_cli_drill(state: Arc<AppState>, backup_id: u64, scratch_url: &str) -> ExitCode {
+    let entry = match state
+        .backup_service
+        .list_filtered(None, None, None)
+        .ok()
+        .and_then(|l| l.into_iter().find(|b| b.id == backup_id))
+    {
+        Some(e) => e,
+        None => {
+            eprintln!("Backup #{backup_id} not found");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Runtime error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let secret_url = chronobase_core::secret::Secret::new(scratch_url.to_string());
+    let res = rt.block_on(chronobase_core::drill::run_restore_drill(
+        state.backup_service.as_ref(),
+        state.tool_discovery.as_ref(),
+        state.store.data_dir(),
+        backup_id,
+        entry.db_type,
+        &secret_url,
+        &[],
+    ));
+    match res {
+        Ok(r) => {
+            println!(
+                "Restore drill #{}: passed={} duration={}ms",
+                r.backup_id, r.passed, r.duration_ms
+            );
+            if let Some(err) = r.error {
+                eprintln!("Error: {err}");
+                return ExitCode::FAILURE;
+            }
+            if r.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Err(e) => {
+            eprintln!("Restore drill failed: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

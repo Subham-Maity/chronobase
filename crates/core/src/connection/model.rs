@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::connection::tunnel::SshTunnelConfig;
 use crate::retention::RetentionPolicy;
 use crate::secret::Secret;
 
@@ -91,6 +92,18 @@ pub struct Connection {
     /// Also capture cluster roles/tablespaces via `pg_dumpall --globals-only`.
     #[serde(default)]
     pub include_globals: bool,
+    /// Optional read-replica URL preferred for dumps (primary `url` is still used for restores).
+    #[serde(default)]
+    pub read_replica_url: Option<Secret>,
+    /// Optional custom CA bundle path for strict TLS (`PGSSLROOTCERT`).
+    #[serde(default)]
+    pub tls_ca_cert: Option<String>,
+    /// Pass `--oplog` to `mongodump` and `--oplogReplay` to `mongorestore` (replica sets).
+    #[serde(default)]
+    pub mongo_oplog: bool,
+    /// Optional SSH bastion tunnel configuration for private databases.
+    #[serde(default)]
+    pub ssh_tunnel: Option<SshTunnelConfig>,
 }
 
 /// Input payload for creating a new connection.

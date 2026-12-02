@@ -123,6 +123,26 @@ pub struct AppSettings {
     /// Outbound failure/success alert and dead-man's switch heartbeat configuration.
     #[serde(default)]
     pub alerts: AlertConfig,
+    /// Forensic freeze mode: blocks all retention/manual deletes until explicitly cleared.
+    #[serde(default)]
+    pub forensic_freeze: bool,
+    /// Anomaly detection threshold (% drop from median size; default 50%).
+    #[serde(default = "default_anomaly_drop_pct")]
+    pub anomaly_drop_pct: u32,
+    /// Bounded concurrency limit for parallel `backup_group` / `Back up all` runs.
+    #[serde(default = "default_max_concurrent_backups")]
+    pub max_concurrent_backups: u32,
+    /// Automatically set when an anomaly pauses retention pruning.
+    #[serde(default)]
+    pub retention_paused_by_anomaly: bool,
+}
+
+fn default_anomaly_drop_pct() -> u32 {
+    50
+}
+
+fn default_max_concurrent_backups() -> u32 {
+    3
 }
 
 impl Default for AppSettings {
@@ -138,6 +158,10 @@ impl Default for AppSettings {
             min_free_disk_mb: default_min_free_disk_mb(),
             s3: S3Config::default(),
             alerts: AlertConfig::default(),
+            forensic_freeze: false,
+            anomaly_drop_pct: default_anomaly_drop_pct(),
+            max_concurrent_backups: default_max_concurrent_backups(),
+            retention_paused_by_anomaly: false,
         }
     }
 }

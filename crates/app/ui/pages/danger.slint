@@ -2,14 +2,18 @@
 
 import { Palette, Type, Space } from "../theme.slint";
 import { Icons, Icon } from "../icons.slint";
-import { DangerButton } from "../components/buttons.slint";
+import { DangerButton, GhostButton, PrimaryButton } from "../components/buttons.slint";
 import { Surface } from "../components/surface.slint";
 import { PageInfoButton } from "../components/page_guide.slint";
 
 export component DangerPage inherits VerticalLayout {
+    in property <bool> forensic-freeze: false;
+
     callback open-guide();
     callback open-delete-backups();
     callback open-delete-all();
+    callback activate-forensic-freeze();
+    callback clear-forensic-freeze();
 
     padding: Space.s32;
     spacing: Space.s24;
@@ -153,6 +157,48 @@ export component DangerPage inherits VerticalLayout {
                         icon-path: Icons.trash;
                         small: true;
                         clicked => { root.open-delete-all(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Forensic Freeze ("I'm hacked") Card
+    Surface {
+        VerticalLayout {
+            padding: Space.s24;
+            spacing: Space.s12;
+            HorizontalLayout {
+                spacing: Space.s16;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 4px;
+                    Text {
+                        text: forensic-freeze ? "Forensic Freeze ACTIVE" : "Forensic Freeze (Incident Mode)";
+                        font-family: Palette.font-ui;
+                        font-size: Type.body;
+                        font-weight: 600;
+                        color: forensic-freeze ? Palette.bad : Palette.ink-1;
+                    }
+                    Text {
+                        text: "One click: blocks all retention and manual deletions, snapshots every database immediately, and pins them as immutable forensic evidence.";
+                        font-family: Palette.font-ui;
+                        font-size: Type.secondary;
+                        color: Palette.ink-3;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    if !forensic-freeze: PrimaryButton {
+                        text: "Activate Freeze";
+                        clicked => { root.activate-forensic-freeze(); }
+                    }
+                    if forensic-freeze: GhostButton {
+                        text: "Clear Freeze";
+                        clicked => { root.clear-forensic-freeze(); }
                     }
                 }
             }

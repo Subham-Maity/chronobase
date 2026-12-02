@@ -8,6 +8,7 @@ pub mod backup;
 pub mod bridge;
 pub mod connection;
 pub mod constant;
+pub mod drill;
 pub mod error;
 pub mod offsite;
 pub mod platform;

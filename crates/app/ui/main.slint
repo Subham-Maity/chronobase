@@ -202,8 +202,10 @@ export component MainWindow inherits Window {
     in-out property <bool> restore-has-original: false;
     in-out property <string> restore-mode: "same";
     in-out property <string> restore-other-url: "";
+    in-out property <string> restore-partial-objects: "";
     in-out property <string> restore-confirm-input: "";
     in-out property <bool> restore-busy: false;
+    in-out property <bool> forensic-freeze: false;
 
     // Danger Modals state
     in-out property <bool> delete-backups-modal-open: false;
@@ -243,7 +245,9 @@ export component MainWindow inherits Window {
     callback reveal-backup(int);
     callback open-restore-modal(int);
     callback open-backup-log(int);
-    callback submit-restore(int, string, string);
+    callback toggle-pin(int, bool);
+    callback run-scrub();
+    callback submit-restore(int, string, string, string);
     callback request-delete-backup(int);
 
     callback open-add-schedule();
@@ -279,6 +283,8 @@ export component MainWindow inherits Window {
 
     callback submit-delete-all-backups(string);
     callback submit-reset-everything(string);
+    callback activate-forensic-freeze();
+    callback clear-forensic-freeze();
     callback confirm-accepted();
     callback confirm-cancelled();
 
@@ -628,6 +634,8 @@ export component MainWindow inherits Window {
                 reveal-backup(id) => { root.reveal-backup(id); }
                 open-restore(id) => { root.open-restore-modal(id); }
                 open-backup-log(id) => { root.open-backup-log(id); }
+                toggle-pin(id, pinned) => { root.toggle-pin(id, pinned); }
+                run-scrub => { root.run-scrub(); }
                 delete-backup(id) => { root.request-delete-backup(id); }
             }
 
@@ -708,6 +716,7 @@ export component MainWindow inherits Window {
             }
 
             if active-page == "danger": DangerPage {
+                forensic-freeze: root.forensic-freeze;
                 open-guide => { root.open-page-guide("danger"); }
                 open-delete-backups => {
                     delete-backups-input = "";
@@ -717,6 +726,8 @@ export component MainWindow inherits Window {
                     delete-all-input = "";
                     delete-all-modal-open = true;
                 }
+                activate-forensic-freeze => { root.activate-forensic-freeze(); }
+                clear-forensic-freeze => { root.clear-forensic-freeze(); }
             }
         }
     }
@@ -1205,6 +1216,12 @@ export component MainWindow inherits Window {
                         : "mongodb://user:pass@newhost:27017/targetdb";
                     hint: "The target database must already exist and be accessible.";
                 }
+                FormField {
+                    label: "Tables / Collections (optional, comma-separated)";
+                    value <=> restore-partial-objects;
+                    mono: true;
+                    placeholder: "Leave blank for full restore (e.g. users,orders or mydb.users)";
+                }
             }
 
             Rectangle { height: 1px; background: Palette.line; }
@@ -1220,12 +1237,12 @@ export component MainWindow inherits Window {
                 if restore-mode == "same": DangerConfirmButton {
                     text: restore-busy ? "Restoring..." : "Overwrite & restore";
                     enabled: !restore-busy && restore-has-original && restore-confirm-input == restore-info-db;
-                    clicked => { root.submit-restore(restore-backup-id, "same", ""); }
+                    clicked => { root.submit-restore(restore-backup-id, "same", "", ""); }
                 }
                 if restore-mode == "other": PrimaryButton {
                     text: restore-busy ? "Restoring..." : "Push to target";
                     enabled: !restore-busy;
-                    clicked => { root.submit-restore(restore-backup-id, "other", restore-other-url); }
+                    clicked => { root.submit-restore(restore-backup-id, "other", restore-other-url, restore-partial-objects); }
                 }
             }
         }

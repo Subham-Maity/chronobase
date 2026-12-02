@@ -89,6 +89,20 @@ impl DefaultRetentionService {
         only_target: Option<(BackupSourceKind, u64)>,
     ) -> Result<RetentionRunReport, RetentionError> {
         let _guard = self.snapshot_op_lock.lock().await;
+        let (freeze, paused) = self.store.read_with(|d| {
+            (
+                d.settings.forensic_freeze,
+                d.settings.retention_paused_by_anomaly,
+            )
+        });
+        if freeze {
+            tracing::warn!("retention cleanup skipped: Forensic Freeze mode is active");
+            return Ok(RetentionRunReport::default());
+        }
+        if paused {
+            tracing::warn!("retention cleanup paused due to recent backup size anomaly");
+            return Ok(RetentionRunReport::default());
+        }
         let plan = self.build_plan(only_target)?;
 
         let mut report = RetentionRunReport::default();

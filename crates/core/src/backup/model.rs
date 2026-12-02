@@ -76,6 +76,15 @@ pub struct BackupEntry {
     /// Relative path to per-run captured log file under `logs/`.
     #[serde(default)]
     pub log_file: Option<String>,
+    /// Legal hold / pin flag: prevents automatic retention or accidental deletion.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Marked as immutable forensic evidence during Forensic Freeze mode.
+    #[serde(default)]
+    pub forensic_evidence: bool,
+    /// Optional size/row anomaly warning detected after backup.
+    #[serde(default)]
+    pub anomaly_warning: Option<String>,
     /// Runtime-only flag set when a `Success` entry's file cannot be found on disk.
     #[serde(skip)]
     pub missing_on_disk: bool,
@@ -99,6 +108,13 @@ pub enum RestoreTarget {
     SameDatabase,
     /// Push the snapshot to a user-supplied target database URL.
     DifferentDatabase(Secret),
+    /// Restore only specific tables/collections into a different target database URL.
+    PartialDifferentDatabase {
+        /// Target database URL.
+        url: Secret,
+        /// Table names (Postgres `--table`) or `db.collection` namespaces (Mongo `--nsInclude`).
+        objects: Vec<String>,
+    },
     /// Migrate/overwrite a destination database (uses `--drop` on MongoDB and `--single-transaction` on Postgres).
     MigrateDatabase(Secret),
 }

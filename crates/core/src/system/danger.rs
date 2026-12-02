@@ -41,6 +41,12 @@ impl DefaultDangerService {
 
 impl DangerService for DefaultDangerService {
     fn delete_all_backups(&self, confirm: &str) -> Result<(), SystemError> {
+        if self.store.read_with(|d| d.settings.forensic_freeze) {
+            return Err(SystemError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Deletion blocked: Forensic Freeze mode is active",
+            )));
+        }
         // Security: always re-validate the confirmation phrase in core so UI
         // or IPC bugs can never trigger mass deletion accidentally.
         if confirm != PHRASE_DELETE_BACKUPS {
@@ -56,6 +62,12 @@ impl DangerService for DefaultDangerService {
     }
 
     fn reset_everything(&self, confirm: &str) -> Result<(), SystemError> {
+        if self.store.read_with(|d| d.settings.forensic_freeze) {
+            return Err(SystemError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Reset blocked: Forensic Freeze mode is active",
+            )));
+        }
         // Security: always re-validate the confirmation phrase in core.
         if confirm != PHRASE_DELETE_ALL {
             return Err(SystemError::ConfirmPhraseMismatch);

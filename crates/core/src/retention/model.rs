@@ -45,6 +45,26 @@ impl CleanupFrequency {
     }
 }
 
+/// Grandfather-Father-Son (GFS) calendar bucket retention counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GfsPolicy {
+    /// Number of newest distinct hour buckets (`YYYY-MM-DD HH`) to keep.
+    #[serde(default)]
+    pub keep_hourly: Option<u32>,
+    /// Number of newest distinct day buckets (`YYYY-MM-DD`) to keep.
+    #[serde(default)]
+    pub keep_daily: Option<u32>,
+    /// Number of newest distinct ISO week buckets (`YYYY-Www`) to keep.
+    #[serde(default)]
+    pub keep_weekly: Option<u32>,
+    /// Number of newest distinct month buckets (`YYYY-MM`) to keep.
+    #[serde(default)]
+    pub keep_monthly: Option<u32>,
+    /// Number of newest distinct year buckets (`YYYY`) to keep.
+    #[serde(default)]
+    pub keep_yearly: Option<u32>,
+}
+
 /// Retention policy governing how many snapshots or days of history are kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetentionPolicy {
@@ -60,6 +80,9 @@ pub struct RetentionPolicy {
     /// Delete failed backup history entries older than `N` days (defaults to 7).
     #[serde(default = "default_failed_max_age_days")]
     pub failed_max_age_days: Option<u32>,
+    /// Optional Grandfather-Father-Son calendar bucket rules.
+    #[serde(default)]
+    pub gfs: Option<GfsPolicy>,
 }
 
 impl Default for RetentionPolicy {
@@ -69,6 +92,7 @@ impl Default for RetentionPolicy {
             keep_last: None,
             max_age_days: None,
             failed_max_age_days: default_failed_max_age_days(),
+            gfs: None,
         }
     }
 }

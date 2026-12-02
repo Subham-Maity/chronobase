@@ -5,6 +5,16 @@ All notable changes to ChronoBase will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-03
+
+### Added
+- **Legal Hold Pinning & GFS Retention:** Pin individual snapshots (`Pin` / `chronobase pin <id>`) so automatic retention and manual deletes cannot remove them, plus Grandfather-Father-Son (`GfsPolicy`) hourly/daily/weekly/monthly/yearly bucket protection.
+- **Forensic Freeze Mode:** One-click incident mode (**Danger Zone → Activate Freeze** or `chronobase freeze`) that locks all deletions/retention, snapshots all databases immediately, and marks them as pinned forensic evidence.
+- **Backup Anomaly Detection & Bit-Rot Scrubber:** Automatically flags sharp snapshot size drops (`anomaly_drop_pct`, pausing retention pruning) and adds on-demand SHA-256 manifest scrubbing (`Scrub Checksums` / `chronobase scrub`).
+- **Table / Collection-Level Partial Restore:** Restore specific PostgreSQL tables (`--table`) or MongoDB namespaces (`--nsInclude`) into a different target database from the Restore modal.
+- **Automated Restore Drills & Assertions:** `chronobase drill <id> <scratch-url>` restores into a scratch DB, measures RTO duration, and supports SQL/Mongo post-restore assertions.
+- **Advanced Connectivity & Concurrency:** SSH bastion tunnels (`SshTunnelConfig`), read-replica dump routing, custom TLS CA bundles (`PGSSLROOTCERT`), PgBouncer/Supavisor pooler detection, MongoDB `--oplog`, `pg_basebackup` PITR spec, S3 Object Lock headers, schema drift diff, deterministic PII masking helpers, append-only `logs/audit.jsonl`, and bounded concurrent `backup_group` execution.
+
 ## [0.7.0] - 2026-12-03
 
 ### Added

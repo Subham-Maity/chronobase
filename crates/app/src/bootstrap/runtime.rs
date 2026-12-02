@@ -120,6 +120,14 @@ pub enum AppCommand {
     InstallService,
     /// Uninstall native headless OS background service.
     UninstallService,
+    /// Toggle legal-hold pin on a snapshot.
+    TogglePinBackup { backup_id: u64, pinned: bool },
+    /// Activate Forensic Freeze mode, lock deletes, and capture evidence snapshots.
+    ForensicFreeze,
+    /// Clear Forensic Freeze mode.
+    ClearForensicFreeze,
+    /// Run bit-rot SHA-256 scrubber across all stored snapshots.
+    RunBitRotScrub,
 }
 
 /// Handle to the dedicated background runtime thread.

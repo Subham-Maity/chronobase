@@ -26,6 +26,7 @@ export struct BackupRow {
     encrypted: bool,
     verified: bool,
     has-log: bool,
+    pinned: bool,
 }
 
 export component BackupsPage inherits VerticalLayout {
@@ -47,6 +48,8 @@ export component BackupsPage inherits VerticalLayout {
     callback reveal-backup(int);
     callback open-restore(int);
     callback open-backup-log(int);
+    callback toggle-pin(int, bool);
+    callback run-scrub();
     callback delete-backup(int);
 
     property <bool> compact: root.width < 820px;
@@ -108,6 +111,11 @@ export component BackupsPage inherits VerticalLayout {
         HorizontalLayout {
             spacing: 6px;
             alignment: end;
+            GhostButton {
+                text: "Scrub Checksums";
+                small: true;
+                clicked => { root.run-scrub(); }
+            }
             Chip {
                 text: "Group & Date";
                 selected: grouped-by-date;
@@ -335,6 +343,16 @@ export component BackupsPage inherits VerticalLayout {
                                             small: true;
                                             a11y-label: "View run log for " + row.connection-name;
                                             clicked => { root.open-backup-log(row.id); }
+                                        }
+                                    }
+
+                                    if row.status == "success": VerticalLayout {
+                                        alignment: center;
+                                        GhostButton {
+                                            text: row.pinned ? "Pinned" : "Pin";
+                                            small: true;
+                                            a11y-label: "Toggle legal-hold pin for " + row.connection-name;
+                                            clicked => { root.toggle-pin(row.id, !row.pinned); }
                                         }
                                     }
 

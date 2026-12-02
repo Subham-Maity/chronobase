@@ -15,11 +15,12 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use tokio::sync::Mutex;
 
+use crate::backup::anomaly::detect_size_anomaly;
 use crate::backup::engine::{
     CommandRunner, CommandSpec, TempSecretFile, build_mongodump_spec, build_mongorestore_spec,
-    build_pg_dump_spec_formatted, build_pg_dumpall_globals_spec, build_pg_restore_spec,
-    build_pg_restore_verify_spec, build_psql_restore_spec, build_psql_wipe_spec,
-    is_config_flag_unsupported,
+    build_pg_dump_spec_formatted, build_pg_dumpall_globals_spec, build_pg_restore_partial_spec,
+    build_pg_restore_spec, build_pg_restore_verify_spec, build_psql_restore_spec,
+    build_psql_wipe_spec, is_config_flag_unsupported,
 };
 use crate::backup::manifest::{
     BackupManifest, compute_path_sha256, manifest_path_for, verify_manifest_if_present,
@@ -29,7 +30,10 @@ use crate::backup::{
     BackupEntry, BackupError, BackupRepository, BackupRunResult, BackupSourceKind, BackupStatus,
     RecordBackupInput, RestoreTarget,
 };
-use crate::connection::{Connection, ConnectionRepository, DbKind, PgBackupFormat};
+use crate::connection::{
+    Connection, ConnectionRepository, DbKind, PgBackupFormat, SshTunnelGuard,
+    rewrite_url_for_local_tunnel,
+};
 use crate::constant::{BACKUP_TIMEOUT, WIPE_TIMEOUT};
 use crate::offsite;
 use crate::platform;
@@ -79,12 +83,22 @@ pub trait BackupService: Send + Sync {
     /// Deletes a backup record and its artifact on disk (after path-containment check).
     fn delete_backup(&self, backup_id: u64) -> Result<(), BackupError>;
 
+    /// Sets or clears the legal-hold `pinned` flag on a snapshot.
+    fn set_pinned(&self, backup_id: u64, pinned: bool) -> Result<BackupEntry, BackupError>;
+
+    /// Forensic freeze ("I'm hacked"): blocks all deletes/retention, snapshots all connections,
+    /// and marks the resulting snapshots as pinned forensic evidence.
+    fn forensic_freeze(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<BackupRunResult>, BackupError>> + Send + '_>>;
+
     /// Opens the OS file manager highlighting the snapshot artifact on disk
     /// (enforces canonical `backups/` path containment).
     fn reveal_backup(&self, backup_id: u64) -> Result<(), BackupError>;
 }
 
 /// Default [`BackupService`] wiring repositories, [`ToolDiscovery`], and [`CommandRunner`].
+#[derive(Clone)]
 pub struct DefaultBackupService {
     store: Arc<JsonStore>,
     conn_repo: Arc<dyn ConnectionRepository>,
@@ -92,7 +106,7 @@ pub struct DefaultBackupService {
     tools: Arc<dyn ToolDiscovery>,
     runner: Arc<dyn CommandRunner>,
     snapshot_op_lock: Arc<Mutex<()>>,
-    conn_locks: std::sync::Mutex<HashMap<u64, Arc<Mutex<()>>>>,
+    conn_locks: Arc<std::sync::Mutex<HashMap<u64, Arc<Mutex<()>>>>>,
 }
 
 impl DefaultBackupService {
@@ -111,7 +125,7 @@ impl DefaultBackupService {
             tools,
             runner,
             snapshot_op_lock: Arc::new(Mutex::new(())),
-            conn_locks: std::sync::Mutex::new(HashMap::new()),
+            conn_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -200,6 +214,14 @@ impl DefaultBackupService {
                     outcome.verified
                 ));
                 let log_file = write_run_log(self.store.data_dir(), conn.id, &run_log);
+                let prior_history = self.backup_repo.list().unwrap_or_default();
+                let anomaly = detect_size_anomaly(
+                    conn.id,
+                    BackupSourceKind::Direct,
+                    outcome.size,
+                    &prior_history,
+                    settings.anomaly_drop_pct,
+                );
                 let entry = self
                     .backup_repo
                     .record(RecordBackupInput {
@@ -218,6 +240,15 @@ impl DefaultBackupService {
                         log_file,
                     })
                     .unwrap_or_else(|e| failed_placeholder(conn, e.to_string()));
+                if let Some(ref warn) = anomaly {
+                    tracing::warn!(connection_id = conn.id, warning = %warn.message, "backup size anomaly detected");
+                    let _ = self
+                        .backup_repo
+                        .set_anomaly_warning(entry.id, Some(warn.message.clone()));
+                    self.store.mutate_with(|d| {
+                        d.settings.retention_paused_by_anomaly = true;
+                    });
+                }
                 if let Err(err) = self.store.flush_now() {
                     tracing::warn!(error = %err, "immediate store flush after backup failed");
                 }
@@ -297,6 +328,33 @@ impl DefaultBackupService {
 
         let tool_status = self.tools.status().await;
 
+        // Read-replica routing (P2-15) + optional SSH bastion tunnel (P2-13).
+        let base_url = if let Some(ref replica) = conn.read_replica_url
+            && !replica.is_blank()
+        {
+            run_log.push("Routing dump to configured read-replica".into());
+            replica.expose().to_string()
+        } else {
+            conn.url.expose().to_string()
+        };
+        let mut _ssh_guard: Option<SshTunnelGuard> = None;
+        let effective_url = if let Some(ref ssh) = conn.ssh_tunnel
+            && ssh.enabled
+        {
+            let guard = SshTunnelGuard::open(ssh)
+                .await
+                .map_err(|e| BackupError::Validation(e.to_string()))?;
+            let rewritten = rewrite_url_for_local_tunnel(&base_url, guard.local_port);
+            run_log.push(format!(
+                "Opened SSH bastion tunnel via {}@{}:{} -> 127.0.0.1:{}",
+                ssh.user, ssh.host, ssh.port, guard.local_port
+            ));
+            _ssh_guard = Some(guard);
+            rewritten
+        } else {
+            base_url
+        };
+
         let (raw_path, raw_name, is_dir, verified, globals_file) = match conn.db_type {
             DbKind::Postgres => {
                 let bin = tool_status
@@ -308,14 +366,22 @@ impl DefaultBackupService {
                     PgBackupFormat::Directory => (base_name.clone(), true),
                 };
                 let part_path = target_dir.join(format!("{artifact_name}.part"));
-                let spec = build_pg_dump_spec_formatted(
+                let mut spec = build_pg_dump_spec_formatted(
                     bin.clone(),
-                    conn.url.expose(),
+                    &effective_url,
                     &part_path,
                     conn.pg_format,
                     conn.pg_jobs,
                     timeout,
                 )?;
+                if let Some(ref ca_path) = conn.tls_ca_cert
+                    && !ca_path.trim().is_empty()
+                {
+                    spec.env
+                        .push(("PGSSLROOTCERT".to_string(), ca_path.trim().to_string()));
+                    spec.env
+                        .push(("PGSSLMODE".to_string(), "verify-full".to_string()));
+                }
                 run_log.push(format!("Running pg_dump (format={:?})", conn.pg_format));
                 let out = self.runner.run(spec).await?;
                 if !out.stderr_tail.trim().is_empty() {
@@ -345,7 +411,7 @@ impl DefaultBackupService {
                         let globals_full = target_dir.join(&g_name);
                         let g_spec = build_pg_dumpall_globals_spec(
                             globals_bin,
-                            conn.url.expose(),
+                            &effective_url,
                             &globals_part,
                             timeout,
                         )?;
@@ -410,7 +476,7 @@ impl DefaultBackupService {
                     .mongodump
                     .ok_or(BackupError::ToolMissing { tool: "mongodump" })?;
                 let part_dir = target_dir.join(format!("{base_name}.part"));
-                let yaml_cfg = format!("uri: \"{}\"\n", escape_yaml(conn.url.expose()));
+                let yaml_cfg = format!("uri: \"{}\"\n", escape_yaml(&effective_url));
                 let cfg_file = TempSecretFile::create(
                     self.store.data_dir(),
                     "mongodump_cfg",
@@ -418,19 +484,25 @@ impl DefaultBackupService {
                     &yaml_cfg,
                 )?;
 
-                let spec = build_mongodump_spec(
+                let mut spec = build_mongodump_spec(
                     bin.clone(),
                     Some(cfg_file.path()),
-                    conn.url.expose(),
+                    &effective_url,
                     &part_dir,
                     timeout,
                 );
+                if conn.mongo_oplog {
+                    spec.args.push("--oplog".to_string());
+                }
                 run_log.push("Running mongodump".into());
                 let mut out = self.runner.run(spec).await?;
                 if !out.success && is_config_flag_unsupported(&out.stderr_tail) {
                     tracing::warn!("mongodump rejected --config; retrying with --uri fallback");
-                    let fallback =
-                        build_mongodump_spec(bin, None, conn.url.expose(), &part_dir, timeout);
+                    let mut fallback =
+                        build_mongodump_spec(bin, None, &effective_url, &part_dir, timeout);
+                    if conn.mongo_oplog {
+                        fallback.args.push("--oplog".to_string());
+                    }
                     out = self.runner.run(fallback).await?;
                 }
                 drop(cfg_file);
@@ -639,9 +711,25 @@ impl BackupService for DefaultBackupService {
                 .conn_repo
                 .list_by_group(&group)
                 .map_err(|e| BackupError::Validation(e.to_string()))?;
-            let mut results = Vec::with_capacity(conns.len());
-            for conn in &conns {
-                results.push(self.run_backup_for_conn(conn).await);
+            let max_conc = self
+                .store
+                .read_with(|d| d.settings.max_concurrent_backups)
+                .clamp(1, 16) as usize;
+            let sem = Arc::new(tokio::sync::Semaphore::new(max_conc));
+            let mut join_set = tokio::task::JoinSet::new();
+            for conn in conns {
+                let svc = self.clone();
+                let permit_sem = Arc::clone(&sem);
+                join_set.spawn(async move {
+                    let _permit = permit_sem.acquire_owned().await;
+                    svc.run_backup_for_conn(&conn).await
+                });
+            }
+            let mut results = Vec::new();
+            while let Some(res) = join_set.join_next().await {
+                if let Ok(r) = res {
+                    results.push(r);
+                }
             }
             Ok(results)
         })
@@ -664,7 +752,7 @@ impl BackupService for DefaultBackupService {
                 return Err(BackupError::FileMissingOnDisk);
             }
 
-            let (target_url, is_same_db) = match target {
+            let (target_url, is_same_db, partial_objects) = match target {
                 RestoreTarget::SameDatabase => {
                     let conn = self
                         .conn_repo
@@ -687,7 +775,7 @@ impl BackupService for DefaultBackupService {
                                 .unwrap_or_else(|| "unknown error".to_string())
                         )));
                     }
-                    (conn.url, true)
+                    (conn.url, true, Vec::new())
                 }
                 RestoreTarget::DifferentDatabase(url) => {
                     if url.is_blank() {
@@ -695,7 +783,21 @@ impl BackupService for DefaultBackupService {
                             "Target database URL is required".to_string(),
                         ));
                     }
-                    (url, false)
+                    (url, false, Vec::new())
+                }
+                RestoreTarget::PartialDifferentDatabase { url, objects } => {
+                    if url.is_blank() {
+                        return Err(BackupError::Validation(
+                            "Target database URL is required".to_string(),
+                        ));
+                    }
+                    if objects.is_empty() {
+                        return Err(BackupError::Validation(
+                            "At least one table or collection name is required for partial restore"
+                                .to_string(),
+                        ));
+                    }
+                    (url, false, objects)
                 }
                 RestoreTarget::MigrateDatabase(url) => {
                     if url.is_blank() {
@@ -703,7 +805,7 @@ impl BackupService for DefaultBackupService {
                             "Target database URL is required".to_string(),
                         ));
                     }
-                    (url, true)
+                    (url, true, Vec::new())
                 }
             };
 
@@ -764,13 +866,23 @@ impl BackupService for DefaultBackupService {
                             .ok_or(BackupError::ToolMissing { tool: "pg_restore" })?;
                         let bin = sibling_pg_tool(&pg_dump_bin, "pg_restore")
                             .ok_or(BackupError::ToolMissing { tool: "pg_restore" })?;
-                        let spec = build_pg_restore_spec(
-                            bin,
-                            target_url.expose(),
-                            &restore_path,
-                            None,
-                            BACKUP_TIMEOUT,
-                        )?;
+                        let spec = if partial_objects.is_empty() {
+                            build_pg_restore_spec(
+                                bin,
+                                target_url.expose(),
+                                &restore_path,
+                                None,
+                                BACKUP_TIMEOUT,
+                            )?
+                        } else {
+                            build_pg_restore_partial_spec(
+                                bin,
+                                target_url.expose(),
+                                &restore_path,
+                                &partial_objects,
+                                BACKUP_TIMEOUT,
+                            )?
+                        };
                         let out = self.runner.run(spec).await?;
                         if !out.success {
                             return Err(BackupError::ProcessFailed(non_empty_err(
@@ -809,7 +921,7 @@ impl BackupService for DefaultBackupService {
                         &yaml_cfg,
                     )?;
 
-                    let spec = build_mongorestore_spec(
+                    let mut spec = build_mongorestore_spec(
                         bin.clone(),
                         Some(cfg_file.path()),
                         target_url.expose(),
@@ -817,6 +929,9 @@ impl BackupService for DefaultBackupService {
                         is_same_db,
                         BACKUP_TIMEOUT,
                     );
+                    for ns in &partial_objects {
+                        spec.args.push(format!("--nsInclude={ns}"));
+                    }
                     let mut out = self.runner.run(spec).await?;
                     if !out.success && is_config_flag_unsupported(&out.stderr_tail) {
                         let fallback = build_mongorestore_spec(
@@ -916,10 +1031,20 @@ impl BackupService for DefaultBackupService {
     }
 
     fn delete_backup(&self, backup_id: u64) -> Result<(), BackupError> {
+        if self.store.read_with(|d| d.settings.forensic_freeze) {
+            return Err(BackupError::Validation(
+                "Deletion blocked: Forensic Freeze mode is active".into(),
+            ));
+        }
         let entry = self
             .backup_repo
             .find_by_id(backup_id)?
             .ok_or(BackupError::NotFound(backup_id))?;
+        if entry.pinned || entry.forensic_evidence {
+            return Err(BackupError::Validation(
+                "Snapshot is pinned (legal hold) — unpin it before deleting".into(),
+            ));
+        }
 
         if !entry.file_path.trim().is_empty() {
             let safe_path = self
@@ -941,6 +1066,34 @@ impl BackupService for DefaultBackupService {
         self.backup_repo.delete(backup_id)?;
         tracing::info!(backup_id, "backup deleted");
         Ok(())
+    }
+
+    fn set_pinned(&self, backup_id: u64, pinned: bool) -> Result<BackupEntry, BackupError> {
+        let entry = self.backup_repo.set_pinned(backup_id, pinned)?;
+        let _ = self.store.flush_now();
+        Ok(entry)
+    }
+
+    fn forensic_freeze(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<BackupRunResult>, BackupError>> + Send + '_>> {
+        Box::pin(async move {
+            self.store.mutate_with(|d| {
+                d.settings.forensic_freeze = true;
+            });
+            let results = self.backup_group(crate::constant::ALL_GROUPS).await?;
+            for r in &results {
+                if r.entry.status == BackupStatus::Success {
+                    let _ = self.backup_repo.mark_forensic_evidence(r.entry.id);
+                }
+            }
+            let _ = self.store.flush_now();
+            tracing::warn!(
+                snapshots = results.len(),
+                "FORENSIC FREEZE activated: deletions locked and evidence snapshots pinned"
+            );
+            Ok(results)
+        })
     }
 
     fn reveal_backup(&self, backup_id: u64) -> Result<(), BackupError> {
@@ -983,6 +1136,9 @@ fn failed_placeholder(conn: &Connection, msg: String) -> BackupEntry {
         compressed: false,
         verified: false,
         log_file: None,
+        pinned: false,
+        forensic_evidence: false,
+        anomaly_warning: None,
         missing_on_disk: false,
     }
 }

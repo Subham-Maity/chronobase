@@ -84,6 +84,7 @@ pub fn push_backups(weak: &Weak<MainWindow>, mut backups: Vec<BackupEntry>, grou
                     encrypted: b.encrypted,
                     verified: b.verified,
                     has_log: b.log_file.is_some(),
+                    pinned: b.pinned,
                 }
             })
             .collect();
