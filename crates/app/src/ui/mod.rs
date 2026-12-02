@@ -5,6 +5,7 @@ pub mod bridge;
 pub mod connections;
 pub mod danger;
 pub mod dashboard;
+pub mod releases;
 pub mod schedules;
 pub mod setup;
 pub mod toast;
@@ -117,6 +118,7 @@ pub fn run_gui(state: Arc<AppState>, start_in_tray: bool) -> ExitCode {
     };
 
     let settings = state.settings_service.get();
+    window.set_current_version(env!("CARGO_PKG_VERSION").into());
     window.set_bg_run_enabled(settings.run_in_background);
     window.set_startup_enabled(settings.run_on_startup);
 
@@ -191,6 +193,7 @@ pub fn run_gui(state: Arc<AppState>, start_in_tray: bool) -> ExitCode {
     let tray_weak = tray.as_ref().map(|t| t.as_weak());
     wire_callbacks(&window, &state, &rt, &filters, tray_weak);
     rt.send(AppCommand::RefreshAll);
+    rt.send(AppCommand::CheckReleases { silent: true });
     if settings.retention.enabled
         && state
             .retention_service
@@ -258,8 +261,16 @@ fn wire_callbacks(
     // Navigation
     {
         let rt = Rc::clone(rt);
-        window.on_navigate(move |_| {
-            rt.send(AppCommand::RefreshAll);
+        let weak = window.as_weak();
+        window.on_navigate(move |page| {
+            if page == "releases" {
+                if let Some(w) = weak.upgrade() {
+                    w.set_rel_check_busy(true);
+                }
+                rt.send(AppCommand::CheckReleases { silent: false });
+            } else {
+                rt.send(AppCommand::RefreshAll);
+            }
         });
     }
 
@@ -844,6 +855,29 @@ fn wire_callbacks(
                 w.set_recheck_busy(true);
             }
             rt.send(AppCommand::RecheckTools);
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak = window.as_weak();
+        window.on_check_releases(move |silent| {
+            if let Some(w) = weak.upgrade() {
+                w.set_rel_check_busy(true);
+            }
+            rt.send(AppCommand::CheckReleases { silent });
+        });
+    }
+    {
+        let rt = Rc::clone(rt);
+        let weak = window.as_weak();
+        window.on_install_release(move |tag| {
+            if let Some(w) = weak.upgrade() {
+                w.set_rel_install_busy(true);
+                w.set_rel_installing_tag(tag.clone());
+            }
+            rt.send(AppCommand::InstallRelease {
+                tag_name: tag.into(),
+            });
         });
     }
 
@@ -1750,6 +1784,75 @@ async fn handle_command(
             show_toast(weak, msg, ToastKind::Error);
             refresh_all_views(&state, weak, filters).await;
         }
+        AppCommand::CheckReleases { silent } => {
+            match state.updater_service.check_releases().await {
+                Ok(res) => {
+                    releases::push_releases(weak, res, true);
+                }
+                Err(err) => {
+                    let weak_c = weak.clone();
+                    let err_msg = err.to_string();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak_c.upgrade() {
+                            w.set_rel_check_busy(false);
+                            w.set_rel_status_note(
+                                format!("Release check failed: {err_msg}").into(),
+                            );
+                        }
+                    });
+                    if !silent {
+                        show_toast(weak, err.to_string(), ToastKind::Error);
+                    }
+                }
+            }
+        }
+        AppCommand::InstallRelease { tag_name } => {
+            show_toast(
+                weak,
+                format!("Downloading & verifying {tag_name}..."),
+                ToastKind::Info,
+            );
+            let check = state.updater_service.check_releases().await;
+            let res: Result<(), String> = match check {
+                Ok(info) => {
+                    if let Some(rel) = info.releases.into_iter().find(|r| r.tag_name == tag_name) {
+                        match state.updater_service.download_and_verify(&rel).await {
+                            Ok(staged) => {
+                                if let Err(err) = state.store.flush_now() {
+                                    tracing::warn!(error = %err, "flush before update failed");
+                                }
+                                state
+                                    .updater_service
+                                    .launch_installer_and_reopen(&staged)
+                                    .map_err(|e| e.to_string())
+                            }
+                            Err(e) => Err(e.to_string()),
+                        }
+                    } else {
+                        Err(format!("Release {tag_name} not found"))
+                    }
+                }
+                Err(e) => Err(e.to_string()),
+            };
+
+            match res {
+                Ok(()) => {
+                    let _ = slint::invoke_from_event_loop(|| {
+                        let _ = slint::quit_event_loop();
+                    });
+                }
+                Err(err_msg) => {
+                    let weak_c = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak_c.upgrade() {
+                            w.set_rel_install_busy(false);
+                            w.set_rel_installing_tag("".into());
+                        }
+                    });
+                    show_toast(weak, err_msg, ToastKind::Error);
+                }
+            }
+        }
         AppCommand::ResetEverything { confirm } => {
             match state.danger_service.reset_everything(&confirm) {
                 Ok(()) => {
@@ -1817,6 +1920,14 @@ fn page_guide_content(
             "Click Add VPS peer here, enter the VPS endpoint, remote DB URL (localhost inside VPS), pairing key, and Local storage or Local DB target.",
             "Click Pull Now: authenticates via mutual HMAC-SHA256 + ChaCha20-Poly1305 AEAD, checks SHA-256, and deletes the VPS staging dump automatically.",
             "For two already configured local/remote connections, click Migrate DB -> DB and pick Source -> Destination in one click.",
+        ),
+        "releases" => (
+            "Releases & Updates Guide",
+            "Browse all published ChronoBase GitHub releases, compare versions, and install updates in one click.",
+            "Opening Releases automatically checks GitHub against your installed version and shows a status note.",
+            "If a newer version exists, a bottom update popup lets you download & install in one click.",
+            "Every package is verified against SHA256SUMS.txt before ChronoBase closes, installs, and reopens.",
+            "All your connections, schedules, settings, and backups/ data remain untouched across updates.",
         ),
         "setup" => (
             "Setup Guide",

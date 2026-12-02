@@ -26,6 +26,7 @@ use chronobase_core::system::{
     DangerService, DefaultDangerService, DefaultSettingsService, SettingsService,
 };
 use chronobase_core::tools::{DefaultToolDiscovery, ToolDiscovery};
+use chronobase_core::updater::{DefaultUpdaterService, UpdaterService};
 
 /// Shared application state wired once at startup and passed via `Arc`.
 #[derive(Clone)]
@@ -48,6 +49,8 @@ pub struct AppState {
     pub settings_service: Arc<dyn SettingsService>,
     /// Cached external CLI tool discovery.
     pub tool_discovery: Arc<dyn ToolDiscovery>,
+    /// In-app GitHub release checker & verified self-updater.
+    pub updater_service: Arc<dyn UpdaterService>,
     /// Background cron scheduler runner.
     pub schedule_runner: Arc<ScheduleRunner>,
 }
@@ -66,6 +69,10 @@ impl AppState {
             Arc::new(StoreVpsPeerRepository::new(Arc::clone(&store)));
 
         let tool_discovery: Arc<dyn ToolDiscovery> = Arc::new(DefaultToolDiscovery::new());
+        let updater_service: Arc<dyn UpdaterService> = Arc::new(DefaultUpdaterService::new(
+            data_dir.to_path_buf(),
+            env!("CARGO_PKG_VERSION"),
+        ));
         let command_runner = Arc::new(TokioCommandRunner::new());
         let schedule_reload = Arc::new(Notify::new());
         let snapshot_op_lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -121,6 +128,7 @@ impl AppState {
             danger_service,
             settings_service,
             tool_discovery,
+            updater_service,
             schedule_runner,
         })
     }

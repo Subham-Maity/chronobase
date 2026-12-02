@@ -12,11 +12,12 @@ import { BackupsPage, BackupRow } from "./pages/backups.slint";
 import { SchedulesPage, ScheduleRow } from "./pages/schedules.slint";
 import { BridgePage, VpsPeerRow } from "./pages/bridge.slint";
 import { SetupPage } from "./pages/setup.slint";
+import { ReleasesPage, ReleaseRow } from "./pages/releases.slint";
 import { DangerPage } from "./pages/danger.slint";
 import { PageGuideModal } from "./components/page_guide.slint";
 import { AppTray } from "./tray.slint";
 
-export { AppTray, RecentBackupRow, GroupBreakdownRow, ToolDetailRow, ConnectionRow, BackupRow, ScheduleRow, VpsPeerRow, ToastMessage }
+export { AppTray, RecentBackupRow, GroupBreakdownRow, ToolDetailRow, ConnectionRow, BackupRow, ScheduleRow, VpsPeerRow, ReleaseRow, ToastMessage }
 
 export component MainWindow inherits Window {
     title: "ChronoBase";
@@ -95,6 +96,18 @@ export component MainWindow inherits Window {
 
     // Setup
     in property <bool> recheck-busy: false;
+
+    // Releases & Auto-Updater
+    in property <string> current-version: "0.5.0";
+    in property <[ReleaseRow]> release-rows: [];
+    in property <string> rel-status-note: "Click Check for updates to inspect GitHub releases.";
+    in property <bool> rel-update-available: false;
+    in property <string> rel-latest-tag: "";
+    in-out property <bool> rel-check-busy: false;
+    in-out property <bool> rel-install-busy: false;
+    in-out property <string> rel-installing-tag: "";
+    in-out property <bool> update-popup-open: false;
+    in-out property <bool> update-popup-dismissed: false;
 
     // Toasts
     in property <[ToastMessage]> toasts: [];
@@ -205,6 +218,8 @@ export component MainWindow inherits Window {
     callback request-run-retention();
 
     callback recheck-tools();
+    callback check-releases(bool);
+    callback install-release(string);
 
     callback open-page-guide(string);
     callback open-add-vps();
@@ -278,7 +293,7 @@ export component MainWindow inherits Window {
                         }
 
                         Text {
-                            text: "Backup manager";
+                            text: "Backup manager · v" + current-version;
                             font-family: Palette.font-ui;
                             font-size: Type.min-label;
                             color: Palette.ink-3;
@@ -348,6 +363,13 @@ export component MainWindow inherits Window {
                         icon-path: Icons.wrench;
                         active: active-page == "setup";
                         clicked => { active-page = "setup"; root.navigate("setup"); }
+                    }
+                    NavItem {
+                        label: "Releases";
+                        icon-path: Icons.download;
+                        active: active-page == "releases";
+                        badge-count: rel-update-available ? 1 : 0;
+                        clicked => { active-page = "releases"; root.navigate("releases"); }
                     }
 
                     Text {
@@ -606,6 +628,19 @@ export component MainWindow inherits Window {
                 recheck-busy: root.recheck-busy;
                 open-guide => { root.open-page-guide("setup"); }
                 recheck => { root.recheck-tools(); }
+            }
+
+            if active-page == "releases": ReleasesPage {
+                rows: root.release-rows;
+                current-version: root.current-version;
+                status-note: root.rel-status-note;
+                update-available: root.rel-update-available;
+                check-busy: root.rel-check-busy;
+                install-busy: root.rel-install-busy;
+                installing-tag: root.rel-installing-tag;
+                open-guide => { root.open-page-guide("releases"); }
+                check-updates => { root.check-releases(false); }
+                install-release(tag) => { root.install-release(tag); }
             }
 
             if active-page == "danger": DangerPage {
@@ -1464,6 +1499,86 @@ export component MainWindow inherits Window {
         destructive: confirm-destructive;
         cancel => { confirm-open = false; root.confirm-cancelled(); }
         confirm => { confirm-open = false; root.confirm-accepted(); }
+    }
+
+    // ── Bottom Update Popup Banner (shown when running older version) ──
+    if update-popup-open && !update-popup-dismissed && active-page != "releases": Rectangle {
+        x: Palette.sidebar-w + 24px;
+        y: parent.height - 78px;
+        width: parent.width - Palette.sidebar-w - 48px;
+        height: 58px;
+        border-radius: Palette.r-md;
+        background: Palette.tier-float;
+        border-width: 1px;
+        border-color: Palette.signal;
+
+        HorizontalLayout {
+            padding-left: Space.s16;
+            padding-right: Space.s12;
+            spacing: Space.s12;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: Space.s12;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon { svg-path: Icons.download; tint: Palette.signal; size: 18px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text {
+                        text: "New release " + rel-latest-tag + " is available (installed: v" + current-version + ")";
+                        font-family: Palette.font-ui;
+                        font-size: Type.body;
+                        font-weight: 600;
+                        color: Palette.ink-1;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Please download the latest version in one click — closes, installs, and reopens automatically.";
+                        font-family: Palette.font-ui;
+                        font-size: Type.min-label;
+                        color: Palette.ink-3;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Space.s8;
+                alignment: end;
+                VerticalLayout {
+                    alignment: center;
+                    GhostButton {
+                        text: "View";
+                        clicked => { active-page = "releases"; root.navigate("releases"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    PrimaryButton {
+                        text: rel-install-busy ? "Installing..." : "Download & Install";
+                        icon-path: Icons.download;
+                        enabled: !rel-install-busy;
+                        clicked => { root.install-release(rel-latest-tag); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    GhostButton {
+                        icon-path: Icons.close;
+                        small: true;
+                        a11y-label: "Dismiss update notice";
+                        clicked => { update-popup-dismissed = true; }
+                    }
+                }
+            }
+        }
     }
 
     // ── Toast Stack (bottom-right) ──

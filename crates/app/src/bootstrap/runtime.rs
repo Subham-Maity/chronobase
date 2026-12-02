@@ -80,6 +80,10 @@ pub enum AppCommand {
     RunRetentionNow,
     /// Emitted when one or more backups fail during a scheduled cron run.
     ScheduleFailed(ScheduleFailureEvent),
+    /// Check GitHub releases against the running version.
+    CheckReleases { silent: bool },
+    /// Download, verify SHA-256, close ChronoBase, install, and reopen the selected release.
+    InstallRelease { tag_name: String },
     /// Danger Zone: delete all backup files (`DELETE BACKUPS`).
     DeleteAllBackups { confirm: String },
     /// Danger Zone: reset everything (`DELETE EVERYTHING`).

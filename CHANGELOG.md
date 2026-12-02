@@ -5,6 +5,13 @@ All notable changes to ChronoBase will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-02
+
+### Added
+- **In-App Releases & One-Click Auto-Updater:** Added a dedicated **Releases** tab showing all GitHub releases, release notes, and installed-vs-latest version comparison note (`Check for updates` / automatic check on opening **Releases**).
+- **Bottom Update Popup Banner:** Automatically checks on startup; when a newer version is available, displays a bottom one-click **Download & Install** popup banner.
+- **Verified Self-Update Flow:** Downloads the platform package (`setup.exe` on Windows, `.app.tar.gz` on macOS, `.tar.gz` on Linux) into `updates/`, verifies its SHA-256 digest against `SHA256SUMS.txt` (enforcing trusted GitHub origins), closes ChronoBase cleanly, installs the new version, and relaunches automatically.
+
 ## [0.5.0] - 2026-12-02
 
 ### Security & Reliability Fixes (Phase 0)
