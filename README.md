@@ -1,7 +1,7 @@
 <div align="center">
 
 # ChronoBase
-### Local-first native database backup manager for PostgreSQL and MongoDB, built in pure Rust + Slint.
+### Local-first native database backup manager for PostgreSQL, MongoDB, MySQL, SQLite, and Redis, built in pure Rust + Slint.
 
 <img src="assets/hero-architecture.svg" alt="ChronoBase Architecture" width="880" />
 
