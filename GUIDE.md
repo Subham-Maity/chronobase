@@ -150,3 +150,4 @@ Run these directly from your terminal (`chronobase --help`):
 | **#29 Audit Log & Compliance** | `chronobase audit-verify` / `chronobase compliance --format csv` | Verifies hash-chained `logs/audit.jsonl` and exports SOC 2 / ISO compliance reports. |
 | **#30 Headless Web Console & Metrics** | `chronobase --web --token <secret>` | Serves the read-only dark status UI, RBAC REST API, `/api/v1/mcp/health`, and Prometheus `/metrics`. |
 | **Standalone Benchmark & Diag Bundle** | `chronobase bench` / `chronobase diag-bundle` | Measures local gzip + `XChaCha20` throughput and exports a redacted local diagnostic bundle. |
+

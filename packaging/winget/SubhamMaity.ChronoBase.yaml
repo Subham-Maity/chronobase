@@ -1,5 +1,5 @@
 PackageIdentifier: SubhamMaity.ChronoBase
-PackageVersion: 1.0.1
+PackageVersion: 1.0.2
 PackageName: ChronoBase
 Publisher: Subham Maity
 License: MIT
@@ -8,7 +8,7 @@ PackageUrl: https://github.com/Subham-Maity/chronobase
 Installers:
   - Architecture: x64
     InstallerType: nullsoft
-    InstallerUrl: https://github.com/Subham-Maity/chronobase/releases/download/v1.0.1/ChronoBase-windows-x64-setup.exe
+    InstallerUrl: https://github.com/Subham-Maity/chronobase/releases/download/v1.0.2/ChronoBase-windows-x64-setup.exe
 ManifestType: singleton
 ManifestVersion: 1.6.0
 

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="logo/logo.svg" alt="ChronoBase Logo" width="112" />
+
 # ChronoBase
 ### One simple 5 MB Rust app to back up, encrypt, restore, and move your databases across your PC, servers, and cloud S3. No monthly fees.
 

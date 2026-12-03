@@ -83,6 +83,10 @@ pub async fn run_web_server(
                             let html = render_dashboard_html(&st);
                             let _ = write_http(&mut stream, "200 OK", "text/html; charset=utf-8", &html).await;
                         }
+                        ("GET", "/favicon.svg") => {
+                            let svg = include_str!("../../../../logo/favicon.svg");
+                            let _ = write_http(&mut stream, "200 OK", "image/svg+xml", svg).await;
+                        }
                         ("GET", "/metrics") => {
                             let metrics = render_prometheus_metrics(&st);
                             let _ = write_http(&mut stream, "200 OK", "text/plain; version=0.0.4", &metrics).await;
@@ -195,6 +199,7 @@ fn render_dashboard_html(store: &JsonStore) -> String {
             .count();
         format!(
             "<!doctype html><html><head><meta charset='utf-8'><title>ChronoBase Web</title>\
+             <link rel='icon' type='image/svg+xml' href='/favicon.svg'>\
              <style>body{{font-family:system-ui,sans-serif;background:#111;color:#eee;padding:2rem;max-width:780px;margin:auto}}\
              .card{{background:#1c1917;border:1px solid #292524;border-radius:10px;padding:1rem 1.25rem;margin-bottom:1rem}}\
              code{{color:#a5d8f0}}</style></head><body>\

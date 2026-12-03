@@ -46,39 +46,17 @@ export component Icon inherits Path {
     stroke-line-join: round;
 }
 
-// Custom ChronoBase brand mark: stacked sediment cylinder + clock arc
+// Custom ChronoBase brand mark: isometric vault-ledger cube with C-clock dial
 export component BrandMark inherits Rectangle {
     width: 32px;
     height: 32px;
     border-radius: Palette.r-sm;
-    background: @linear-gradient(155deg, Palette.stone-800 0%, Palette.stone-950 100%);
-    border-width: 1px;
-    border-color: Palette.line-strong;
+    clip: true;
 
-    Path {
-        width: 20px;
-        height: 20px;
-        x: 6px;
-        y: 6px;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        commands: "M12 3C7.58 3 4 4.57 4 6.5S7.58 10 12 10s8-1.57 8-3.5S16.42 3 12 3z M4 12c0 1.93 3.58 3.5 8 3.5s8-1.57 8-3.5 M4 17.5C4 19.43 7.58 21 12 21s8-1.57 8-3.5";
-        fill: transparent;
-        stroke: Palette.ink-1;
-        stroke-width: 1.8px;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-    }
-
-    // Ice signal accent dot on top-right
-    Rectangle {
-        x: 23px;
-        y: 5px;
-        width: 4px;
-        height: 4px;
-        border-radius: 2px;
-        background: Palette.signal;
+    Image {
+        source: @image-url("../assets/icon.png");
+        width: 32px;
+        height: 32px;
+        image-fit: contain;
     }
 }

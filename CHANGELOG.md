@@ -5,6 +5,11 @@ All notable changes to ChronoBase will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-03
+
+### Changed
+- **New Brand Logo & Icon Suite:** Added vector `logo/logo.svg`, `logo/favicon.svg`, `logo/favicon.ico`, `logo/logo.png`, `logo/logo-app-icon.png`, `logo/logo.jpg`, and `logo/apple-touch-icon.png`, and updated the desktop app icon, sidebar brand mark, Web UI favicon, and README header.
+
 ## [1.0.1] - 2026-12-03
 
 ### Added
