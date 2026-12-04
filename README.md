@@ -31,7 +31,8 @@ No Node.js runtime. No Express server. No webview. Just **Rust + Slint + Tokio**
 [**Features & Security**](#features-and-security-engine) ·
 [**VPS Pull & Migration**](#vps-pull-bridge-and-db-to-db-migration) ·
 [**Installation**](#installation) ·
-[**Headless, Agent & CLI**](#headless-daemon-and-cli-reference)
+[**Headless, Agent & CLI**](#headless-daemon-and-cli-reference) ·
+[**Roadmap**](ROADMAP.md)
 
 <br/>
 
