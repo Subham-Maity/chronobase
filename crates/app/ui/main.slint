@@ -299,6 +299,7 @@ export component MainWindow inherits Window {
     callback clear-forensic-freeze();
     callback confirm-accepted();
     callback confirm-cancelled();
+    callback dismiss-toast(int);
 
     // Smooth radial ambient blooms (same-hue alpha 0 outer stop prevents hard edges)
     Rectangle {
@@ -1892,6 +1893,7 @@ export component MainWindow inherits Window {
 
         for t in toasts: ToastBanner {
             item: t;
+            dismissed => { root.dismiss-toast(t.id); }
         }
     }
 

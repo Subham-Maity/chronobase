@@ -188,6 +188,7 @@ export struct ToastMessage {
 
 export component ToastBanner inherits Rectangle {
     in property <ToastMessage> item;
+    callback dismissed();
 
     width: 340px;
     height: max(46px, toast-row.preferred-height);
@@ -250,5 +251,10 @@ export component ToastBanner inherits Rectangle {
             horizontal-stretch: 1;
             min-width: 0px;
         }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.dismissed(); }
     }
 }

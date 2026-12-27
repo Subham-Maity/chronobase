@@ -40,7 +40,7 @@ use chronobase_core::security::{default_secret_vault, get_or_init_master_key};
 use chronobase_core::system::DashboardStats;
 
 use crate::bootstrap::{AppCommand, AppState, BackgroundRuntime};
-use crate::ui::toast::{ToastKind, show_toast};
+use crate::ui::toast::{ToastKind, dismiss_toast, show_toast};
 
 slint::include_modules!();
 
@@ -1128,6 +1128,12 @@ fn wire_callbacks(
         let pending = Rc::clone(&pending_confirm);
         window.on_confirm_cancelled(move || {
             pending.borrow_mut().take();
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_dismiss_toast(move |id| {
+            dismiss_toast(&weak, id);
         });
     }
 
