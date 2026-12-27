@@ -1,5 +1,6 @@
 // Animated modal overlay, generic ConfirmDialog, and ToastBanner
 
+import { ScrollView } from "std-widgets.slint";
 import { Palette, Type, Motion } from "../theme.slint";
 import { Icon, Icons } from "../icons.slint";
 import { GhostButton, DangerButton, DangerConfirmButton } from "./buttons.slint";
@@ -19,8 +20,11 @@ export component ModalOverlay inherits Rectangle {
 
     animate opacity { duration: Motion.base; easing: ease-out; }
 
-    // Esc closes modal
-    FocusScope {
+    // Esc closes modal; focus the scope whenever the modal opens, since a FocusScope
+    // that never gets focus never sees the key-pressed event.
+    changed open => { if (self.open) { fs.focus(); } }
+
+    fs := FocusScope {
         enabled: root.open;
         key-pressed(event) => {
             if (event.text == Key.Escape) {
@@ -82,13 +86,18 @@ export component ModalOverlay inherits Rectangle {
                     background: @linear-gradient(90deg, transparent 0%, Palette.line-highlight 50%, transparent 100%);
                 }
 
-                card-content := VerticalLayout {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    padding: 24px;
-                    alignment: start;
-                    @children
+                card-scroll := ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.visible-width;
+                    content-height: card-content.preferred-height;
+
+                    card-content := VerticalLayout {
+                        width: card-scroll.visible-width;
+                        padding: 24px;
+                        alignment: start;
+                        @children
+                    }
                 }
             }
         }
