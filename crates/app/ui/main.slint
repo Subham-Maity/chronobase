@@ -1099,22 +1099,22 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         alignment: space-between;
                         Text { text: "Database"; font-family: Palette.font-ui; font-size: Type.secondary; color: Palette.ink-3; }
-                        Text { text: restore-info-db; font-family: Palette.font-mono; font-size: Type.secondary; color: Palette.ink-1; }
+                        Text { text: restore-info-db; font-family: Palette.font-mono; font-size: Type.secondary; color: Palette.ink-1; horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; }
                     }
                     HorizontalLayout {
                         alignment: space-between;
                         Text { text: "Engine"; font-family: Palette.font-ui; font-size: Type.secondary; color: Palette.ink-3; }
-                        Text { text: restore-info-type; font-family: Palette.font-mono; font-size: Type.secondary; color: Palette.ink-1; }
+                        Text { text: restore-info-type; font-family: Palette.font-mono; font-size: Type.secondary; color: Palette.ink-1; horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; }
                     }
                     HorizontalLayout {
                         alignment: space-between;
                         Text { text: "Size"; font-family: Palette.font-ui; font-size: Type.secondary; color: Palette.ink-3; }
-                        Text { text: restore-info-size; font-family: Palette.font-mono; font-size: Type.secondary; color: Palette.ink-1; }
+                        Text { text: restore-info-size; font-family: Palette.font-mono; font-size: Type.secondary; color: Palette.ink-1; horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; }
                     }
                     HorizontalLayout {
                         alignment: space-between;
                         Text { text: "Snapshot taken"; font-family: Palette.font-ui; font-size: Type.secondary; color: Palette.ink-3; }
-                        Text { text: restore-info-date; font-family: Palette.font-mono; font-size: Type.secondary; color: Palette.ink-1; }
+                        Text { text: restore-info-date; font-family: Palette.font-mono; font-size: Type.secondary; color: Palette.ink-1; horizontal-stretch: 1; min-width: 0px; overflow: elide; horizontal-alignment: right; }
                     }
                 }
             }
@@ -1782,17 +1782,28 @@ export component MainWindow inherits Window {
             }
             Rectangle {
                 height: 240px;
-                border-radius: Palette.r-sm;
+                clip: true;
                 background: Palette.input-bg;
-                border-width: 1px;
-                border-color: Palette.line;
-                ScrollView {
-                    Text {
-                        text: lp-script-text;
+                border-radius: Palette.r-sm;
+                lp-view := ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, lp-text.preferred-height + 24px);
+                    lp-text := TextInput {
+                        x: 12px;
+                        y: 12px;
+                        width: lp-view.visible-width - 24px;
+                        height: self.preferred-height;
+                        text: root.lp-script-text;
+                        read-only: true;
+                        single-line: false;
+                        wrap: word-wrap;
+                        horizontal-alignment: left;
+                        vertical-alignment: top;
                         font-family: Palette.font-mono;
                         font-size: Type.min-label;
                         color: Palette.ink-1;
-                        wrap: word-wrap;
                     }
                 }
             }
@@ -1809,7 +1820,7 @@ export component MainWindow inherits Window {
     // ── Backup Run Log Modal ──
     ModalOverlay {
         open: log-modal-open;
-        modal-width: 600px;
+        modal-width: 760px;
         backdrop-clicked => { log-modal-open = false; }
 
         VerticalLayout {
@@ -1821,25 +1832,42 @@ export component MainWindow inherits Window {
                 font-size: Type.section;
                 font-weight: 700;
                 color: Palette.ink-1;
+                overflow: elide;
             }
             Rectangle {
-                height: 280px;
-                border-radius: Palette.r-sm;
+                height: 340px;
+                clip: true;
                 background: Palette.input-bg;
-                border-width: 1px;
-                border-color: Palette.line;
-                ScrollView {
-                    Text {
-                        text: log-modal-body;
+                border-radius: Palette.r-sm;
+                log-view := ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, log-text.preferred-height + 24px);
+                    log-text := TextInput {
+                        x: 12px;
+                        y: 12px;
+                        width: log-view.visible-width - 24px;
+                        height: self.preferred-height;
+                        text: root.log-modal-body;
+                        read-only: true;
+                        single-line: false;
+                        wrap: word-wrap;
+                        horizontal-alignment: left;
+                        vertical-alignment: top;
                         font-family: Palette.font-mono;
                         font-size: Type.min-label;
                         color: Palette.ink-1;
-                        wrap: word-wrap;
                     }
                 }
             }
             HorizontalLayout {
                 alignment: end;
+                spacing: 8px;
+                GhostButton {
+                    text: "Copy log";
+                    clicked => { log-text.select-all(); log-text.copy(); }
+                }
                 PrimaryButton {
                     text: "Close";
                     clicked => { log-modal-open = false; }
