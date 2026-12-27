@@ -93,6 +93,9 @@ export component SchedulesPage inherits VerticalLayout {
     callback preview-retention(bool, string, string, string, string, string);
     callback run-retention-now();
 
+    property <length> col-state: 108px;
+    property <length> col-actions: 108px;
+
     padding: Space.s32;
     spacing: Space.s24;
 
@@ -189,9 +192,9 @@ export component SchedulesPage inherits VerticalLayout {
                     Text { text: "Schedule"; horizontal-stretch: 2; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
                     Text { text: "Target"; horizontal-stretch: 1; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
                     Text { text: "Cadence"; horizontal-stretch: 2; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    Text { text: "State"; width: 108px; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    Text { text: "State"; width: col-state; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
                     Text { text: "Last run"; horizontal-stretch: 2; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    Text { text: ""; width: 40px; }
+                    Text { text: ""; width: col-actions; }
                 }
             }
 
@@ -248,7 +251,7 @@ export component SchedulesPage inherits VerticalLayout {
                         }
 
                         VerticalLayout {
-                            width: 108px;
+                            width: col-state;
                             alignment: center;
                             ScheduleSwitch {
                                 checked: row.enabled;
@@ -267,7 +270,7 @@ export component SchedulesPage inherits VerticalLayout {
                         }
 
                         HorizontalLayout {
-                            width: 108px;
+                            width: col-actions;
                             spacing: 6px;
                             alignment: end;
                             VerticalLayout {

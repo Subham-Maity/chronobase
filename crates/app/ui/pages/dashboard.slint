@@ -5,7 +5,7 @@ import { Palette, Type, Space, Motion } from "../theme.slint";
 import { Icons, Icon } from "../icons.slint";
 import { PrimaryButton, GhostButton } from "../components/buttons.slint";
 import { Surface } from "../components/surface.slint";
-import { Badge } from "../components/badge.slint";
+import { Badge, EngineBadge } from "../components/badge.slint";
 import { PageInfoButton } from "../components/page_guide.slint";
 
 export struct RecentBackupRow {
@@ -171,9 +171,11 @@ export component DashboardPage inherits VerticalLayout {
             Text {
                 text: stat-conns;
                 font-family: Palette.font-mono;
-                font-size: Type.hero;
+                font-size: root.width < 900px ? 26px : 36px;
                 font-weight: 500;
                 color: Palette.ink-1;
+                overflow: elide;
+                min-width: 0px;
             }
             Text {
                 text: "Tracked targets";
@@ -197,9 +199,11 @@ export component DashboardPage inherits VerticalLayout {
             Text {
                 text: stat-backups;
                 font-family: Palette.font-mono;
-                font-size: Type.hero;
+                font-size: root.width < 900px ? 26px : 36px;
                 font-weight: 500;
                 color: Palette.ink-1;
+                overflow: elide;
+                min-width: 0px;
             }
             Text {
                 text: "Total snapshots";
@@ -223,9 +227,11 @@ export component DashboardPage inherits VerticalLayout {
             Text {
                 text: stat-size;
                 font-family: Palette.font-mono;
-                font-size: Type.hero;
+                font-size: root.width < 900px ? 26px : 36px;
                 font-weight: 500;
                 color: Palette.ink-1;
+                overflow: elide;
+                min-width: 0px;
             }
             Text {
                 text: "Local storage";
@@ -737,11 +743,16 @@ export component DashboardPage inherits VerticalLayout {
                                 font-size: Type.min-label;
                                 color: Palette.ink-2;
                             }
-                            Text {
-                                text: "Engine: " + sel-engine;
-                                font-family: Palette.font-mono;
-                                font-size: Type.min-label;
-                                color: Palette.ink-2;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text {
+                                    text: "Engine:";
+                                    font-family: Palette.font-mono;
+                                    font-size: Type.min-label;
+                                    color: Palette.ink-2;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout { alignment: center; EngineBadge { engine: sel-engine; } }
                             }
                             Text {
                                 text: "Size: " + sel-size;

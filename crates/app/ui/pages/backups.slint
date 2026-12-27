@@ -4,8 +4,8 @@ import { ScrollView } from "std-widgets.slint";
 import { Palette, Type, Space } from "../theme.slint";
 import { Icons, Icon } from "../icons.slint";
 import { GhostButton, DangerButton } from "../components/buttons.slint";
-import { Badge } from "../components/badge.slint";
-import { CycleButton, Chip } from "../components/form_field.slint";
+import { Badge, EngineBadge } from "../components/badge.slint";
+import { Dropdown, Chip } from "../components/form_field.slint";
 import { Surface } from "../components/surface.slint";
 import { PageInfoButton } from "../components/page_guide.slint";
 
@@ -34,6 +34,9 @@ export component BackupsPage inherits VerticalLayout {
     in property <string> group-filter-label: "All Groups";
     in property <string> type-filter-label: "All Types";
     in property <string> status-filter-label: "All Status";
+    in property <[string]> group-options: ["All Groups"];
+    in property <[string]> type-options: ["All Types"];
+    in property <[string]> status-options: ["All Status"];
     in-out property <bool> grouped-by-date: true;
 
     in-out property <int> selected-error-id: -1;
@@ -41,9 +44,9 @@ export component BackupsPage inherits VerticalLayout {
     in-out property <string> selected-error-name: "";
 
     callback open-guide();
-    callback cycle-group-filter();
-    callback cycle-type-filter();
-    callback cycle-status-filter();
+    callback pick-group-filter(int);
+    callback pick-type-filter(int);
+    callback pick-status-filter(int);
     callback toggle-grouped-view(bool);
     callback reveal-backup(int);
     callback open-restore(int);
@@ -52,7 +55,13 @@ export component BackupsPage inherits VerticalLayout {
     callback run-scrub();
     callback delete-backup(int);
 
-    property <bool> compact: root.width < 820px;
+    property <bool> narrow: root.width < 760px;
+    property <bool> compact: root.width < 960px;
+    property <length> col-engine: 100px;
+    property <length> col-status: 112px;
+    property <length> col-size: 80px;
+    property <length> col-saved: 126px;
+    property <length> col-actions: 262px;
 
     padding: Space.s32;
     spacing: Space.s24;
@@ -95,17 +104,20 @@ export component BackupsPage inherits VerticalLayout {
         HorizontalLayout {
             spacing: Space.s12;
             alignment: start;
-            CycleButton {
-                label: group-filter-label;
-                clicked => { root.cycle-group-filter(); }
+            Dropdown {
+                options: group-options;
+                value: group-filter-label;
+                picked(idx) => { root.pick-group-filter(idx); }
             }
-            CycleButton {
-                label: type-filter-label;
-                clicked => { root.cycle-type-filter(); }
+            Dropdown {
+                options: type-options;
+                value: type-filter-label;
+                picked(idx) => { root.pick-type-filter(idx); }
             }
-            CycleButton {
-                label: status-filter-label;
-                clicked => { root.cycle-status-filter(); }
+            Dropdown {
+                options: status-options;
+                value: status-filter-label;
+                picked(idx) => { root.pick-status-filter(idx); }
             }
         }
         HorizontalLayout {
@@ -174,11 +186,11 @@ export component BackupsPage inherits VerticalLayout {
                     padding-right: Space.s16;
                     spacing: Space.s12;
                     Text { text: "Snapshot & File"; horizontal-stretch: 3; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    Text { text: "Engine"; width: 100px; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    Text { text: "Status"; width: 104px; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    Text { text: "Size"; width: 72px; horizontal-alignment: right; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    if !compact: Text { text: "Saved"; width: 126px; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    Text { text: "Actions"; width: 184px; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    if !narrow: Text { text: "Engine"; width: col-engine; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    Text { text: "Status"; width: col-status; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    if !narrow: Text { text: "Size"; width: col-size; horizontal-alignment: right; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    if !compact: Text { text: "Saved"; width: col-saved; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    Text { text: "Actions"; width: col-actions; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
                 }
             }
 
@@ -245,7 +257,16 @@ export component BackupsPage inherits VerticalLayout {
                                         }
                                     }
                                     Text {
-                                        text: row.source-kind + " · " + row.file-name;
+                                        text: narrow
+                                            ? row.source-kind + " · "
+                                                + (row.db-type == "postgres" ? "Postgres"
+                                                    : row.db-type == "mongodb" ? "MongoDB"
+                                                    : row.db-type == "mysql" ? "MySQL"
+                                                    : row.db-type == "sqlite" ? "SQLite"
+                                                    : row.db-type == "redis" ? "Redis"
+                                                    : row.db-type)
+                                                + " · " + row.size-text + " · " + row.when-text + " · " + row.file-name
+                                            : row.source-kind + " · " + row.file-name;
                                         font-family: Palette.font-mono;
                                         font-size: Type.min-label;
                                         color: Palette.ink-3;
@@ -253,20 +274,19 @@ export component BackupsPage inherits VerticalLayout {
                                     }
                                 }
 
-                                HorizontalLayout {
-                                    width: 100px;
+                                if !narrow: HorizontalLayout {
+                                    width: col-engine;
                                     alignment: start;
                                     VerticalLayout {
                                         alignment: center;
-                                        Badge {
-                                            text: row.db-type == "postgres" ? "Postgres" : "MongoDB";
-                                            variant: row.db-type == "postgres" ? "pg" : "mongo";
+                                        EngineBadge {
+                                            engine: row.db-type;
                                         }
                                     }
                                 }
 
                                 HorizontalLayout {
-                                    width: 104px;
+                                    width: col-status;
                                     alignment: start;
                                     VerticalLayout {
                                         alignment: center;
@@ -279,9 +299,9 @@ export component BackupsPage inherits VerticalLayout {
                                     }
                                 }
 
-                                Text {
+                                if !narrow: Text {
                                     text: row.size-text;
-                                    width: 72px;
+                                    width: col-size;
                                     horizontal-alignment: right;
                                     font-family: Palette.font-mono;
                                     font-size: Type.secondary;
@@ -290,7 +310,7 @@ export component BackupsPage inherits VerticalLayout {
                                 }
 
                                 if !compact: VerticalLayout {
-                                    width: 126px;
+                                    width: col-saved;
                                     alignment: center;
                                     spacing: 1px;
                                     Text {
@@ -310,20 +330,10 @@ export component BackupsPage inherits VerticalLayout {
                                 }
 
                                 HorizontalLayout {
-                                    width: 184px;
+                                    width: col-actions;
                                     horizontal-stretch: 0;
                                     spacing: 6px;
                                     alignment: end;
-
-                                    if row.status == "success" && !row.missing-on-disk: VerticalLayout {
-                                        alignment: center;
-                                        GhostButton {
-                                            icon-path: Icons.folder;
-                                            small: true;
-                                            a11y-label: "Open folder for " + row.file-name;
-                                            clicked => { root.reveal-backup(row.id); }
-                                        }
-                                    }
 
                                     if row.status == "success" && !row.missing-on-disk: VerticalLayout {
                                         alignment: center;
@@ -336,30 +346,20 @@ export component BackupsPage inherits VerticalLayout {
                                         }
                                     }
 
-                                    if row.has-log: VerticalLayout {
+                                    if row.status == "success" && !row.missing-on-disk: VerticalLayout {
                                         alignment: center;
                                         GhostButton {
-                                            text: "Log";
+                                            icon-path: Icons.folder;
                                             small: true;
-                                            a11y-label: "View run log for " + row.connection-name;
-                                            clicked => { root.open-backup-log(row.id); }
-                                        }
-                                    }
-
-                                    if row.status == "success": VerticalLayout {
-                                        alignment: center;
-                                        GhostButton {
-                                            text: row.pinned ? "Pinned" : "Pin";
-                                            small: true;
-                                            a11y-label: "Toggle legal-hold pin for " + row.connection-name;
-                                            clicked => { root.toggle-pin(row.id, !row.pinned); }
+                                            a11y-label: "Open folder for " + row.file-name;
+                                            clicked => { root.reveal-backup(row.id); }
                                         }
                                     }
 
                                     if row.status == "failed" && row.error-msg != "": VerticalLayout {
                                         alignment: center;
                                         GhostButton {
-                                            text: row.id == selected-error-id ? "Hide" : "Error";
+                                            text: row.id == selected-error-id ? "Hide" : "Why it failed";
                                             small: true;
                                             a11y-label: "Inspect error for " + row.connection-name;
                                             clicked => {
@@ -373,6 +373,29 @@ export component BackupsPage inherits VerticalLayout {
                                                     selected-error-name = row.connection-name + " (" + row.exact-time + ")";
                                                 }
                                             }
+                                        }
+                                    }
+
+                                    if row.has-log: VerticalLayout {
+                                        alignment: center;
+                                        GhostButton {
+                                            icon-path: Icons.log;
+                                            small: true;
+                                            a11y-label: "View run log for " + row.connection-name;
+                                            clicked => { root.open-backup-log(row.id); }
+                                        }
+                                    }
+
+                                    if row.status == "success": VerticalLayout {
+                                        alignment: center;
+                                        GhostButton {
+                                            icon-path: Icons.pin;
+                                            kind: row.pinned ? "warn" : "secondary";
+                                            small: true;
+                                            a11y-label: row.pinned
+                                                ? "Remove legal hold from " + row.connection-name
+                                                : "Put " + row.connection-name + " on legal hold";
+                                            clicked => { root.toggle-pin(row.id, !row.pinned); }
                                         }
                                     }
 

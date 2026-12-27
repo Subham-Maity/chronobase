@@ -9,6 +9,8 @@ export component Badge inherits Rectangle {
     in property <string> variant: "group";
 
     height: 24px;
+    min-width: content.preferred-width;
+    horizontal-stretch: 0;
     border-radius: 6px;
     border-width: 1px;
     accessible-role: AccessibleRole.text;
@@ -24,7 +26,7 @@ export component Badge inherits Rectangle {
         : variant == "amber" ? Palette.warn-border
         : Palette.line;
 
-    HorizontalLayout {
+    content := HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 5px;
@@ -58,4 +60,18 @@ export component Badge inherits Rectangle {
             vertical-alignment: center;
         }
     }
+}
+
+// Engine badge with the correct display name for every supported engine, so a new engine
+// never silently reads as "MongoDB" from a two-way ternary.
+export component EngineBadge inherits Badge {
+    in property <string> engine: "";
+
+    text: engine == "postgres" ? "Postgres"
+        : engine == "mongodb" ? "MongoDB"
+        : engine == "mysql" ? "MySQL"
+        : engine == "sqlite" ? "SQLite"
+        : engine == "redis" ? "Redis"
+        : engine;
+    variant: engine == "postgres" ? "pg" : "mongo";
 }

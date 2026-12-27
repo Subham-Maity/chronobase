@@ -28,7 +28,7 @@ use chronobase_core::bridge::{
     key_fingerprint,
 };
 use chronobase_core::connection::{
-    CreateConnectionInput, DbKind, PgBackupFormat, UpdateConnectionInput,
+    Connection, CreateConnectionInput, DbKind, PgBackupFormat, UpdateConnectionInput,
     generate_least_privilege_script,
 };
 use chronobase_core::constant::ALL_GROUPS;
@@ -40,7 +40,7 @@ use chronobase_core::security::{default_secret_vault, get_or_init_master_key};
 use chronobase_core::system::DashboardStats;
 
 use crate::bootstrap::{AppCommand, AppState, BackgroundRuntime};
-use crate::ui::toast::{ToastKind, show_toast};
+use crate::ui::toast::{ToastKind, dismiss_toast, show_toast};
 
 slint::include_modules!();
 
@@ -314,11 +314,11 @@ fn wire_callbacks(
         let st = Arc::clone(state);
         let filters = Arc::clone(filters);
         let weak = window.as_weak();
-        window.on_cycle_conn_group_filter(move || {
+        window.on_pick_conn_group_filter(move |idx| {
             let groups = st.connection_service.list_groups().unwrap_or_default();
             let (group, db_type, label) = {
                 let mut f = filters.lock().unwrap_or_else(|p| p.into_inner());
-                let next = next_group_option(f.conn_group.as_deref(), &groups);
+                let next = option_at(idx, &groups);
                 let label = next.clone().unwrap_or_else(|| "All Groups".to_string());
                 f.conn_group = next.clone();
                 (next, f.conn_type, label)
@@ -333,10 +333,10 @@ fn wire_callbacks(
         let rt = Rc::clone(rt);
         let filters = Arc::clone(filters);
         let weak = window.as_weak();
-        window.on_cycle_conn_type_filter(move || {
+        window.on_pick_conn_type_filter(move |idx| {
             let (group, db_type, label) = {
                 let mut f = filters.lock().unwrap_or_else(|p| p.into_inner());
-                let next = next_type_option(f.conn_type);
+                let next = db_kind_at(idx);
                 f.conn_type = next;
                 let label = next.map(|t| t.display_name()).unwrap_or("All Types");
                 (f.conn_group.clone(), next, label.to_string())
@@ -516,6 +516,7 @@ fn wire_callbacks(
                     });
                 } else {
                     let existing_timeout = state_opt_timeout(&st, edit_id as u64);
+                    let existing_pg_jobs = state_opt_pg_jobs(&st, edit_id as u64);
                     rt.send(AppCommand::UpdateConnection {
                         id: edit_id as u64,
                         input: UpdateConnectionInput {
@@ -527,7 +528,7 @@ fn wire_callbacks(
                             retention,
                             backup_timeout_secs: existing_timeout,
                             pg_format: parsed_fmt,
-                            pg_jobs: None,
+                            pg_jobs: existing_pg_jobs,
                             include_globals,
                         },
                     });
@@ -632,11 +633,11 @@ fn wire_callbacks(
         let st = Arc::clone(state);
         let filters = Arc::clone(filters);
         let weak = window.as_weak();
-        window.on_cycle_bk_group_filter(move || {
+        window.on_pick_bk_group_filter(move |idx| {
             let groups = st.connection_service.list_groups().unwrap_or_default();
             let (group, db_type, status, label) = {
                 let mut f = filters.lock().unwrap_or_else(|p| p.into_inner());
-                let next = next_group_option(f.bk_group.as_deref(), &groups);
+                let next = option_at(idx, &groups);
                 let label = next.clone().unwrap_or_else(|| "All Groups".to_string());
                 f.bk_group = next.clone();
                 (next, f.bk_type, f.bk_status, label)
@@ -679,10 +680,10 @@ fn wire_callbacks(
         let rt = Rc::clone(rt);
         let filters = Arc::clone(filters);
         let weak = window.as_weak();
-        window.on_cycle_bk_type_filter(move || {
+        window.on_pick_bk_type_filter(move |idx| {
             let (group, db_type, status, label) = {
                 let mut f = filters.lock().unwrap_or_else(|p| p.into_inner());
-                let next = next_type_option(f.bk_type);
+                let next = db_kind_at(idx);
                 f.bk_type = next;
                 let label = next.map(|t| t.display_name()).unwrap_or("All Types");
                 (f.bk_group.clone(), next, f.bk_status, label.to_string())
@@ -701,13 +702,13 @@ fn wire_callbacks(
         let rt = Rc::clone(rt);
         let filters = Arc::clone(filters);
         let weak = window.as_weak();
-        window.on_cycle_bk_status_filter(move || {
+        window.on_pick_bk_status_filter(move |idx| {
             let (group, db_type, status, label) = {
                 let mut f = filters.lock().unwrap_or_else(|p| p.into_inner());
-                let next = match f.bk_status {
-                    None => Some(BackupStatus::Success),
-                    Some(BackupStatus::Success) => Some(BackupStatus::Failed),
-                    Some(BackupStatus::Failed) => None,
+                let next = match idx {
+                    1 => Some(BackupStatus::Success),
+                    2 => Some(BackupStatus::Failed),
+                    _ => None,
                 };
                 f.bk_status = next;
                 let label = match next {
@@ -812,12 +813,17 @@ fn wire_callbacks(
 
     // Schedules
     {
+        let st = Arc::clone(state);
         let weak = window.as_weak();
         window.on_open_add_schedule(move || {
+            let groups = st.connection_service.list_groups().unwrap_or_default();
             if let Some(w) = weak.upgrade() {
                 w.set_sched_form_name("".into());
                 w.set_sched_form_group(ALL_GROUPS.into());
                 w.set_sched_form_cron("0 2 * * *".into());
+                let mut options = vec!["All Connections".to_string()];
+                options.extend(groups);
+                w.set_sched_group_options(str_model(options));
                 w.set_sched_modal_open(true);
             }
         });
@@ -825,17 +831,10 @@ fn wire_callbacks(
     {
         let st = Arc::clone(state);
         let weak = window.as_weak();
-        window.on_cycle_sched_group(move || {
+        window.on_pick_sched_group(move |idx| {
             let groups = st.connection_service.list_groups().unwrap_or_default();
             if let Some(w) = weak.upgrade() {
-                let current = w.get_sched_form_group().to_string();
-                let cur_opt = if current == ALL_GROUPS {
-                    None
-                } else {
-                    Some(current.as_str())
-                };
-                let next =
-                    next_group_option(cur_opt, &groups).unwrap_or_else(|| ALL_GROUPS.to_string());
+                let next = option_at(idx, &groups).unwrap_or_else(|| ALL_GROUPS.to_string());
                 w.set_sched_form_group(next.into());
             }
         });
@@ -940,11 +939,13 @@ fn wire_callbacks(
     }
     {
         let rt = Rc::clone(rt);
+        let st = Arc::clone(state);
         let weak = window.as_weak();
         window.on_save_security_offsite(move || {
             let Some(w) = weak.upgrade() else {
                 return;
             };
+            let existing = st.settings_service.get();
             let min_free_disk_mb = w.get_sec_min_disk_mb().trim().parse::<u64>().unwrap_or(256);
             let secret_raw = w.get_s3_secret_key().to_string();
             let s3_secret_key = if secret_raw.trim().is_empty() {
@@ -956,30 +957,28 @@ fn wire_callbacks(
                 encrypt_at_rest: w.get_sec_encrypt(),
                 compress_backups: w.get_sec_compress(),
                 min_free_disk_mb,
-                s3: S3Config {
-                    enabled: w.get_s3_enabled(),
-                    endpoint: w.get_s3_endpoint().to_string(),
-                    bucket: w.get_s3_bucket().to_string(),
-                    region: w.get_s3_region().to_string(),
-                    prefix: w.get_s3_prefix().to_string(),
-                    access_key: w.get_s3_access_key().to_string(),
-                    secret_key: String::new(),
-                    force_path_style: true,
-                    local_cache_limit_mb: None,
-                    object_lock_mode: None,
-                    object_lock_days: None,
-                },
+                s3: merge_s3_config(
+                    &existing.s3,
+                    w.get_s3_enabled(),
+                    w.get_s3_endpoint().to_string(),
+                    w.get_s3_bucket().to_string(),
+                    w.get_s3_region().to_string(),
+                    w.get_s3_prefix().to_string(),
+                    w.get_s3_access_key().to_string(),
+                ),
                 s3_secret_key,
             });
         });
     }
     {
         let rt = Rc::clone(rt);
+        let st = Arc::clone(state);
         let weak = window.as_weak();
         window.on_save_alerts(move || {
             let Some(w) = weak.upgrade() else {
                 return;
             };
+            let existing = st.settings_service.get();
             let opt = |s: slint::SharedString| {
                 let t = s.trim().to_string();
                 if t.is_empty() { None } else { Some(t) }
@@ -996,19 +995,18 @@ fn wire_callbacks(
                 || (telegram_bot_token.is_some() && telegram_chat_id.is_some())
                 || heartbeat_url.is_some();
             rt.send(AppCommand::UpdateAlerts {
-                alerts: AlertConfig {
+                alerts: merge_alert_config(
+                    &existing.alerts,
                     enabled,
-                    notify_on_success: false,
-                    notify_on_failure: true,
-                    webhook_url,
-                    slack_webhook_url,
-                    discord_webhook_url,
-                    telegram_bot_token,
-                    telegram_chat_id,
-                    heartbeat_url,
-                    quiet_hours_start: None,
-                    quiet_hours_end: None,
-                },
+                    AlertUrls {
+                        webhook_url,
+                        slack_webhook_url,
+                        discord_webhook_url,
+                        telegram_bot_token,
+                        telegram_chat_id,
+                        heartbeat_url,
+                    },
+                ),
             });
         });
     }
@@ -1132,6 +1130,12 @@ fn wire_callbacks(
             pending.borrow_mut().take();
         });
     }
+    {
+        let weak = window.as_weak();
+        window.on_dismiss_toast(move |id| {
+            dismiss_toast(&weak, id);
+        });
+    }
 
     // Per-tab Page Guide (i) modal
     {
@@ -1153,8 +1157,10 @@ fn wire_callbacks(
 
     // VPS Pull Bridge & One-Click DB-to-DB Migrate
     {
+        let st = Arc::clone(state);
         let weak = window.as_weak();
         window.on_open_add_vps(move || {
+            let options = vps_target_options(&st);
             if let Some(w) = weak.upgrade() {
                 w.set_vps_edit_id(-1);
                 w.set_vps_form_name("".into());
@@ -1166,6 +1172,9 @@ fn wire_callbacks(
                 w.set_vps_form_fingerprint("Generate or paste pairing key (min 16 chars)".into());
                 w.set_vps_form_target_id(0);
                 w.set_vps_form_target_label("Local backups/ storage ONLY".into());
+                w.set_vps_target_options(str_model(
+                    options.into_iter().map(|(_, label)| label).collect(),
+                ));
                 w.set_vps_modal_open(true);
             }
         });
@@ -1209,28 +1218,12 @@ fn wire_callbacks(
     {
         let st = Arc::clone(state);
         let weak = window.as_weak();
-        window.on_cycle_vps_target(move || {
-            let conns = st
-                .connection_service
-                .list_filtered(None, None)
-                .unwrap_or_default();
-            let mut options: Vec<(i32, String)> =
-                vec![(0, "Local backups/ storage ONLY".to_string())];
-            for c in conns {
-                options.push((
-                    c.id as i32,
-                    format!("Local DB: {} ({})", c.name, c.db_type.as_str()),
-                ));
-            }
-            if let Some(w) = weak.upgrade() {
-                let current = w.get_vps_form_target_id();
-                let idx = options
-                    .iter()
-                    .position(|(id, _)| *id == current)
-                    .map(|i| (i + 1) % options.len())
-                    .unwrap_or(0);
-                let (next_id, ref next_label) = options[idx];
-                w.set_vps_form_target_id(next_id);
+        window.on_pick_vps_target(move |idx| {
+            let options = vps_target_options(&st);
+            if let Some(w) = weak.upgrade()
+                && let Some((next_id, next_label)) = options.get(idx as usize)
+            {
+                w.set_vps_form_target_id(*next_id);
                 w.set_vps_form_target_label(next_label.as_str().into());
             }
         });
@@ -1340,12 +1333,22 @@ fn wire_callbacks(
                         .find(|c| !(src_kind == "conn" && c.id == src_id))
                 })
                 .unwrap_or(&conns[0]);
+            let dst_candidates = migrate_dst_candidates(&st, src_kind, src_id as i32);
             if let Some(w) = weak.upgrade() {
                 w.set_migrate_src_kind(src_kind.into());
                 w.set_migrate_src_id(src_id as i32);
                 w.set_migrate_src_label(src_label.into());
+                w.set_migrate_src_options(str_model(
+                    sources.iter().map(|(_, _, _, label)| label.clone()).collect(),
+                ));
                 w.set_migrate_dst_id(dst.id as i32);
                 w.set_migrate_dst_label(format!("{} ({})", dst.name, dst.db_type.as_str()).into());
+                w.set_migrate_dst_options(str_model(
+                    dst_candidates
+                        .iter()
+                        .map(|c| format!("{} ({})", c.name, c.db_type.as_str()))
+                        .collect(),
+                ));
                 w.set_migrate_busy(false);
                 w.set_migrate_modal_open(true);
             }
@@ -1354,62 +1357,52 @@ fn wire_callbacks(
     {
         let st = Arc::clone(state);
         let weak = window.as_weak();
-        window.on_cycle_migrate_src(move || {
+        window.on_pick_migrate_src(move |idx| {
             let sources = build_migrate_sources(&st);
-            if sources.is_empty() {
+            let Some((kind, id, _, label)) = sources.get(idx as usize) else {
                 return;
-            }
+            };
+            let dst_candidates = migrate_dst_candidates(&st, kind, *id as i32);
             if let Some(w) = weak.upgrade() {
-                let cur_kind = w.get_migrate_src_kind();
-                let cur_id = w.get_migrate_src_id();
-                let idx = sources
-                    .iter()
-                    .position(|(k, id, _, _)| *k == cur_kind.as_str() && *id as i32 == cur_id)
-                    .map(|i| (i + 1) % sources.len())
-                    .unwrap_or(0);
-                let (kind, id, _, ref label) = sources[idx];
-                w.set_migrate_src_kind(kind.into());
-                w.set_migrate_src_id(id as i32);
+                w.set_migrate_src_kind((*kind).into());
+                w.set_migrate_src_id(*id as i32);
                 w.set_migrate_src_label(label.as_str().into());
+                w.set_migrate_dst_options(str_model(
+                    dst_candidates
+                        .iter()
+                        .map(|c| format!("{} ({})", c.name, c.db_type.as_str()))
+                        .collect(),
+                ));
+                let current_dst = w.get_migrate_dst_id();
+                let keep_current = dst_candidates.iter().any(|c| c.id as i32 == current_dst);
+                if !keep_current {
+                    if let Some(next) = dst_candidates.first() {
+                        w.set_migrate_dst_id(next.id as i32);
+                        w.set_migrate_dst_label(
+                            format!("{} ({})", next.name, next.db_type.as_str()).into(),
+                        );
+                    } else {
+                        w.set_migrate_dst_id(0);
+                        w.set_migrate_dst_label("".into());
+                    }
+                }
             }
         });
     }
     {
         let st = Arc::clone(state);
         let weak = window.as_weak();
-        window.on_cycle_migrate_dst(move || {
-            let conns = st
-                .connection_service
-                .list_filtered(None, None)
-                .unwrap_or_default();
-            if conns.is_empty() {
-                return;
-            }
+        window.on_pick_migrate_dst(move |idx| {
             if let Some(w) = weak.upgrade() {
                 let src_kind = w.get_migrate_src_kind();
                 let src_id = w.get_migrate_src_id();
-                let candidates: Vec<_> = if conns.len() > 1 {
-                    conns
-                        .iter()
-                        .filter(|c| !(src_kind == "conn" && c.id as i32 == src_id))
-                        .collect()
-                } else {
-                    conns.iter().collect()
-                };
-                if candidates.is_empty() {
-                    return;
+                let candidates = migrate_dst_candidates(&st, &src_kind, src_id);
+                if let Some(next) = candidates.get(idx as usize) {
+                    w.set_migrate_dst_id(next.id as i32);
+                    w.set_migrate_dst_label(
+                        format!("{} ({})", next.name, next.db_type.as_str()).into(),
+                    );
                 }
-                let current = w.get_migrate_dst_id();
-                let idx = candidates
-                    .iter()
-                    .position(|c| c.id as i32 == current)
-                    .map(|i| (i + 1) % candidates.len())
-                    .unwrap_or(0);
-                let next = candidates[idx];
-                w.set_migrate_dst_id(next.id as i32);
-                w.set_migrate_dst_label(
-                    format!("{} ({})", next.name, next.db_type.as_str()).into(),
-                );
             }
         });
     }
@@ -1474,6 +1467,12 @@ fn open_edit_vps_modal(st: &Arc<AppState>, weak: &Weak<MainWindow>, id: i32) {
         w.set_vps_form_fingerprint(fp.into());
         w.set_vps_form_target_id(target_id);
         w.set_vps_form_target_label(target_label.into());
+        w.set_vps_target_options(str_model(
+            vps_target_options(st)
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect(),
+        ));
         w.set_vps_modal_open(true);
     }
 }
@@ -1501,6 +1500,40 @@ fn build_migrate_sources(st: &Arc<AppState>) -> Vec<(&'static str, u64, DbKind, 
         }
     }
     out
+}
+
+/// Builds the VPS Pull destination picker's options: id `0` is "local storage only",
+/// every other entry is a local connection the pull can restore into.
+fn vps_target_options(st: &Arc<AppState>) -> Vec<(i32, String)> {
+    let conns = st
+        .connection_service
+        .list_filtered(None, None)
+        .unwrap_or_default();
+    let mut options: Vec<(i32, String)> = vec![(0, "Local backups/ storage ONLY".to_string())];
+    for c in conns {
+        options.push((
+            c.id as i32,
+            format!("Local DB: {} ({})", c.name, c.db_type.as_str()),
+        ));
+    }
+    options
+}
+
+/// Builds the Migrate destination candidates for a given source: every connection, minus the
+/// source itself when the source is a connection and there is more than one candidate.
+fn migrate_dst_candidates(st: &Arc<AppState>, src_kind: &str, src_id: i32) -> Vec<Connection> {
+    let conns = st
+        .connection_service
+        .list_filtered(None, None)
+        .unwrap_or_default();
+    if conns.len() > 1 {
+        conns
+            .into_iter()
+            .filter(|c| !(src_kind == "conn" && c.id as i32 == src_id))
+            .collect()
+    } else {
+        conns
+    }
 }
 
 async fn handle_command(
@@ -2460,28 +2493,69 @@ async fn refresh_all_views(
     setup::push_tools(weak, tools);
     setup::push_settings_and_service(weak, &settings);
     let freeze = settings.forensic_freeze;
+
+    let groups = state.connection_service.list_groups().unwrap_or_default();
+    let mut group_options = vec!["All Groups".to_string()];
+    group_options.extend(groups);
+    let type_options: Vec<String> = std::iter::once("All Types".to_string())
+        .chain(DB_KIND_ORDER.iter().map(|k| k.display_name().to_string()))
+        .collect();
+    let status_options = vec![
+        "All Status".to_string(),
+        "Success".to_string(),
+        "Failed".to_string(),
+    ];
+
     let weak_freeze = weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(w) = weak_freeze.upgrade() {
             w.set_forensic_freeze(freeze);
+            w.set_conn_group_options(str_model(group_options.clone()));
+            w.set_conn_type_options(str_model(type_options.clone()));
+            w.set_bk_group_options(str_model(group_options));
+            w.set_bk_type_options(str_model(type_options));
+            w.set_bk_status_options(str_model(status_options));
         }
     });
 }
 
-fn next_group_option(current: Option<&str>, groups: &[String]) -> Option<String> {
-    if groups.is_empty() {
-        return None;
+/// Resolves a `Dropdown` index into a group filter value: index `0` is the "All" sentinel
+/// (`None`), any other index selects `groups[idx - 1]`.
+fn option_at(idx: i32, groups: &[String]) -> Option<String> {
+    if idx <= 0 {
+        None
+    } else {
+        groups.get(idx as usize - 1).cloned()
     }
-    match current {
-        None => Some(groups[0].clone()),
-        Some(cur) => {
-            let pos = groups.iter().position(|g| g == cur);
-            match pos {
-                Some(i) if i + 1 < groups.len() => Some(groups[i + 1].clone()),
-                _ => None,
-            }
-        }
+}
+
+/// Fixed display order for every engine-filter `Dropdown`, matching `EngineBadge`.
+const DB_KIND_ORDER: [DbKind; 5] = [
+    DbKind::Postgres,
+    DbKind::Mongodb,
+    DbKind::Mysql,
+    DbKind::Sqlite,
+    DbKind::Redis,
+];
+
+/// Resolves a `Dropdown` index into an engine filter value: index `0` is the "All" sentinel
+/// (`None`), any other index selects `DB_KIND_ORDER[idx - 1]`.
+fn db_kind_at(idx: i32) -> Option<DbKind> {
+    if idx <= 0 {
+        None
+    } else {
+        DB_KIND_ORDER.get(idx as usize - 1).copied()
     }
+}
+
+/// Wraps strings as a Slint `[string]` model for a `Dropdown`'s `options` property.
+fn str_model(items: Vec<String>) -> slint::ModelRc<slint::SharedString> {
+    slint::ModelRc::new(slint::VecModel::from(
+        items
+            .into_iter()
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    ))
 }
 
 fn state_opt_timeout(st: &Arc<AppState>, id: u64) -> Option<u64> {
@@ -2491,6 +2565,68 @@ fn state_opt_timeout(st: &Arc<AppState>, id: u64) -> Option<u64> {
         .and_then(|c| c.backup_timeout_secs)
 }
 
+/// Reads the saved `pg_jobs` for a connection, so editing it without a `pg_jobs` form field
+/// never silently clears the value.
+fn state_opt_pg_jobs(st: &Arc<AppState>, id: u64) -> Option<u32> {
+    st.connection_service.get(id).ok().and_then(|c| c.pg_jobs)
+}
+
+/// Builds the `S3Config` to save from the Security & Offsite form fields, keeping
+/// `force_path_style`, `local_cache_limit_mb` and Object Lock from the saved config since the
+/// UI has no fields for them.
+fn merge_s3_config(
+    existing: &S3Config,
+    enabled: bool,
+    endpoint: String,
+    bucket: String,
+    region: String,
+    prefix: String,
+    access_key: String,
+) -> S3Config {
+    S3Config {
+        enabled,
+        endpoint,
+        bucket,
+        region,
+        prefix,
+        access_key,
+        secret_key: String::new(),
+        force_path_style: existing.force_path_style,
+        local_cache_limit_mb: existing.local_cache_limit_mb,
+        object_lock_mode: existing.object_lock_mode.clone(),
+        object_lock_days: existing.object_lock_days,
+    }
+}
+
+/// The Alerts form's editable outbound destinations.
+struct AlertUrls {
+    webhook_url: Option<String>,
+    slack_webhook_url: Option<String>,
+    discord_webhook_url: Option<String>,
+    telegram_bot_token: Option<String>,
+    telegram_chat_id: Option<String>,
+    heartbeat_url: Option<String>,
+}
+
+/// Builds the `AlertConfig` to save from the Alerts form fields, keeping `notify_on_success`,
+/// `notify_on_failure` and quiet hours from the saved config since the UI has no fields for
+/// them.
+fn merge_alert_config(existing: &AlertConfig, enabled: bool, urls: AlertUrls) -> AlertConfig {
+    AlertConfig {
+        enabled,
+        notify_on_success: existing.notify_on_success,
+        notify_on_failure: existing.notify_on_failure,
+        webhook_url: urls.webhook_url,
+        slack_webhook_url: urls.slack_webhook_url,
+        discord_webhook_url: urls.discord_webhook_url,
+        telegram_bot_token: urls.telegram_bot_token,
+        telegram_chat_id: urls.telegram_chat_id,
+        heartbeat_url: urls.heartbeat_url,
+        quiet_hours_start: existing.quiet_hours_start,
+        quiet_hours_end: existing.quiet_hours_end,
+    }
+}
+
 fn parse_db_kind(s: &str) -> DbKind {
     match s {
         "mongodb" => DbKind::Mongodb,
@@ -2498,17 +2634,6 @@ fn parse_db_kind(s: &str) -> DbKind {
         "sqlite" => DbKind::Sqlite,
         "redis" => DbKind::Redis,
         _ => DbKind::Postgres,
-    }
-}
-
-fn next_type_option(current: Option<DbKind>) -> Option<DbKind> {
-    match current {
-        None => Some(DbKind::Postgres),
-        Some(DbKind::Postgres) => Some(DbKind::Mongodb),
-        Some(DbKind::Mongodb) => Some(DbKind::Mysql),
-        Some(DbKind::Mysql) => Some(DbKind::Sqlite),
-        Some(DbKind::Sqlite) => Some(DbKind::Redis),
-        Some(DbKind::Redis) => None,
     }
 }
 
@@ -2545,4 +2670,157 @@ fn build_retention_from_ui(
         _ => CleanupFrequency::Daily,
     };
     Ok((policy, frequency))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("chronobase_uimod_{label}_{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp");
+        dir
+    }
+
+    #[test]
+    fn saving_security_offsite_preserves_fields_without_ui_controls() {
+        let existing = S3Config {
+            enabled: true,
+            endpoint: "https://old.example.com".into(),
+            bucket: "old-bucket".into(),
+            region: "old-region".into(),
+            prefix: "old-prefix".into(),
+            access_key: "OLDKEY".into(),
+            secret_key: "ignored".into(),
+            force_path_style: false,
+            local_cache_limit_mb: Some(512),
+            object_lock_mode: Some("GOVERNANCE".into()),
+            object_lock_days: Some(30),
+        };
+
+        let saved = merge_s3_config(
+            &existing,
+            true,
+            "https://new.example.com".into(),
+            "new-bucket".into(),
+            "new-region".into(),
+            "new-prefix".into(),
+            "NEWKEY".into(),
+        );
+
+        assert_eq!(saved.endpoint, "https://new.example.com");
+        assert_eq!(saved.bucket, "new-bucket");
+        assert_eq!(saved.secret_key, "");
+        assert!(
+            !saved.force_path_style,
+            "force_path_style must survive a save"
+        );
+        assert_eq!(saved.local_cache_limit_mb, Some(512));
+        assert_eq!(saved.object_lock_mode.as_deref(), Some("GOVERNANCE"));
+        assert_eq!(saved.object_lock_days, Some(30));
+    }
+
+    #[test]
+    fn saving_alerts_preserves_fields_without_ui_controls() {
+        let existing = AlertConfig {
+            enabled: true,
+            notify_on_success: true,
+            notify_on_failure: false,
+            webhook_url: Some("https://old.example.com/hook".into()),
+            slack_webhook_url: None,
+            discord_webhook_url: None,
+            telegram_bot_token: None,
+            telegram_chat_id: None,
+            heartbeat_url: None,
+            quiet_hours_start: Some(22),
+            quiet_hours_end: Some(7),
+        };
+
+        let saved = merge_alert_config(
+            &existing,
+            true,
+            AlertUrls {
+                webhook_url: Some("https://new.example.com/hook".into()),
+                slack_webhook_url: None,
+                discord_webhook_url: None,
+                telegram_bot_token: None,
+                telegram_chat_id: None,
+                heartbeat_url: None,
+            },
+        );
+
+        assert_eq!(
+            saved.webhook_url.as_deref(),
+            Some("https://new.example.com/hook")
+        );
+        assert!(
+            saved.notify_on_success,
+            "notify_on_success must survive a save"
+        );
+        assert!(
+            !saved.notify_on_failure,
+            "notify_on_failure must survive a save"
+        );
+        assert_eq!(saved.quiet_hours_start, Some(22));
+        assert_eq!(saved.quiet_hours_end, Some(7));
+    }
+
+    #[test]
+    fn editing_a_connection_preserves_pg_jobs() {
+        let dir = temp_dir("pgjobs");
+        let state = Arc::new(AppState::build(&dir).expect("build state"));
+
+        let created = state
+            .connection_service
+            .create(CreateConnectionInput {
+                name: "Prod".into(),
+                group_name: "".into(),
+                db_type: DbKind::Postgres,
+                url: Secret::new("postgresql://user:pass@localhost:5432/db"),
+                notes: "".into(),
+                retention: None,
+                backup_timeout_secs: None,
+                pg_format: Default::default(),
+                pg_jobs: Some(4),
+                include_globals: false,
+            })
+            .expect("create");
+
+        // Mirrors on_save_connection: read the saved pg_jobs before building the update,
+        // since the edit form has no pg_jobs field of its own.
+        let preserved_pg_jobs = state_opt_pg_jobs(&state, created.id);
+        let preserved_timeout = state_opt_timeout(&state, created.id);
+        assert_eq!(preserved_pg_jobs, Some(4));
+
+        state
+            .connection_service
+            .update(
+                created.id,
+                UpdateConnectionInput {
+                    name: "Prod Renamed".into(),
+                    group_name: "Default".into(),
+                    db_type: DbKind::Postgres,
+                    url: Secret::new("postgresql://user:pass@localhost:5432/db"),
+                    notes: "".into(),
+                    retention: None,
+                    backup_timeout_secs: preserved_timeout,
+                    pg_format: Default::default(),
+                    pg_jobs: preserved_pg_jobs,
+                    include_globals: false,
+                },
+            )
+            .expect("update");
+
+        let after = state.connection_service.get(created.id).expect("get");
+        assert_eq!(after.pg_jobs, Some(4), "pg_jobs must survive an edit");
+
+        drop(state);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
