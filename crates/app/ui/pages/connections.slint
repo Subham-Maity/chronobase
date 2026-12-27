@@ -4,7 +4,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Palette, Type, Space } from "../theme.slint";
 import { Icons, Icon } from "../icons.slint";
 import { PrimaryButton, GhostButton, DangerButton, WipeButton } from "../components/buttons.slint";
-import { Badge } from "../components/badge.slint";
+import { Badge, EngineBadge } from "../components/badge.slint";
 import { CycleButton } from "../components/form_field.slint";
 import { Surface } from "../components/surface.slint";
 import { PageInfoButton } from "../components/page_guide.slint";
@@ -250,9 +250,8 @@ export component ConnectionsPage inherits VerticalLayout {
                                     }
                                     VerticalLayout {
                                         alignment: center;
-                                        Badge {
-                                            text: row.db-type == "postgres" ? "Postgres" : "MongoDB";
-                                            variant: row.db-type == "postgres" ? "pg" : "mongo";
+                                        EngineBadge {
+                                            engine: row.db-type;
                                         }
                                     }
                                 }

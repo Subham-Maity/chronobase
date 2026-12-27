@@ -61,3 +61,17 @@ export component Badge inherits Rectangle {
         }
     }
 }
+
+// Engine badge with the correct display name for every supported engine, so a new engine
+// never silently reads as "MongoDB" from a two-way ternary.
+export component EngineBadge inherits Badge {
+    in property <string> engine: "";
+
+    text: engine == "postgres" ? "Postgres"
+        : engine == "mongodb" ? "MongoDB"
+        : engine == "mysql" ? "MySQL"
+        : engine == "sqlite" ? "SQLite"
+        : engine == "redis" ? "Redis"
+        : engine;
+    variant: engine == "postgres" ? "pg" : "mongo";
+}
