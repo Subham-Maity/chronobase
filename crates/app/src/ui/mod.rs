@@ -8,6 +8,8 @@ pub mod dashboard;
 pub mod releases;
 pub mod schedules;
 pub mod setup;
+#[cfg(feature = "ui-snapshots")]
+pub mod snapshots;
 pub mod toast;
 
 use std::cell::RefCell;
