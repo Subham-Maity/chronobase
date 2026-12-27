@@ -91,6 +91,7 @@ export component Chip inherits Rectangle {
     callback clicked();
 
     height: 30px;
+    min-width: content.preferred-width;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     border-radius: Palette.r-sm;
@@ -115,7 +116,7 @@ export component Chip inherits Rectangle {
         border-color: Palette.signal;
     }
 
-    HorizontalLayout {
+    content := HorizontalLayout {
         padding-left: 11px;
         padding-right: 11px;
         alignment: center;
@@ -151,6 +152,8 @@ export component CycleButton inherits Rectangle {
     callback clicked();
 
     height: 34px;
+    min-width: max(34px, content.preferred-width);
+    horizontal-stretch: 0;
     vertical-stretch: 0;
     border-radius: Palette.r-sm;
     background: touch.has-hover ? Palette.tier-hover : Palette.tier-raised;
@@ -172,7 +175,7 @@ export component CycleButton inherits Rectangle {
         border-color: Palette.signal;
     }
 
-    HorizontalLayout {
+    content := HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 8px;

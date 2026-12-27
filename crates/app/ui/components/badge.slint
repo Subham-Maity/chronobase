@@ -9,6 +9,8 @@ export component Badge inherits Rectangle {
     in property <string> variant: "group";
 
     height: 24px;
+    min-width: content.preferred-width;
+    horizontal-stretch: 0;
     border-radius: 6px;
     border-width: 1px;
     accessible-role: AccessibleRole.text;
@@ -24,7 +26,7 @@ export component Badge inherits Rectangle {
         : variant == "amber" ? Palette.warn-border
         : Palette.line;
 
-    HorizontalLayout {
+    content := HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
         spacing: 5px;
