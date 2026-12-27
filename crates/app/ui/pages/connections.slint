@@ -5,7 +5,7 @@ import { Palette, Type, Space } from "../theme.slint";
 import { Icons, Icon } from "../icons.slint";
 import { PrimaryButton, GhostButton, DangerButton, WipeButton } from "../components/buttons.slint";
 import { Badge, EngineBadge } from "../components/badge.slint";
-import { CycleButton } from "../components/form_field.slint";
+import { Dropdown } from "../components/form_field.slint";
 import { Surface } from "../components/surface.slint";
 import { PageInfoButton } from "../components/page_guide.slint";
 
@@ -24,13 +24,15 @@ export component ConnectionsPage inherits VerticalLayout {
     in property <[ConnectionRow]> rows: [];
     in property <string> group-filter-label: "All Groups";
     in property <string> type-filter-label: "All Types";
+    in property <[string]> group-options: ["All Groups"];
+    in property <[string]> type-options: ["All Types"];
     in property <bool> backup-group-busy: false;
 
     callback open-guide();
     callback add-connection();
     callback add-vps();
-    callback cycle-group-filter();
-    callback cycle-type-filter();
+    callback pick-group-filter(int);
+    callback pick-type-filter(int);
     callback backup-group();
     callback backup-one(string, int);
     callback edit-one(string, int);
@@ -106,13 +108,15 @@ export component ConnectionsPage inherits VerticalLayout {
     HorizontalLayout {
         spacing: Space.s12;
         alignment: start;
-        CycleButton {
-            label: group-filter-label;
-            clicked => { root.cycle-group-filter(); }
+        Dropdown {
+            options: group-options;
+            value: group-filter-label;
+            picked(idx) => { root.pick-group-filter(idx); }
         }
-        CycleButton {
-            label: type-filter-label;
-            clicked => { root.cycle-type-filter(); }
+        Dropdown {
+            options: type-options;
+            value: type-filter-label;
+            picked(idx) => { root.pick-type-filter(idx); }
         }
         GhostButton {
             text: backup-group-busy ? "Backing up..." : "Back up group";

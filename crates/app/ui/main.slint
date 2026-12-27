@@ -5,7 +5,7 @@ import { Palette, Type, Space } from "./theme.slint";
 import { Icons, Icon, BrandMark } from "./icons.slint";
 import { NavItem } from "./components/nav_item.slint";
 import { PrimaryButton, GhostButton, DangerConfirmButton } from "./components/buttons.slint";
-import { FormField, Chip, CycleButton } from "./components/form_field.slint";
+import { FormField, Chip, Dropdown } from "./components/form_field.slint";
 import { ModalOverlay, ConfirmDialog, ToastMessage, ToastBanner } from "./components/modal.slint";
 import { DashboardPage, RecentBackupRow, GroupBreakdownRow, ToolDetailRow } from "./pages/dashboard.slint";
 import { ConnectionsPage, ConnectionRow } from "./pages/connections.slint";
@@ -65,6 +65,8 @@ export component MainWindow inherits Window {
     in property <[ConnectionRow]> connection-rows: [];
     in property <string> conn-group-filter-label: "All Groups";
     in property <string> conn-type-filter-label: "All Types";
+    in property <[string]> conn-group-options: ["All Groups"];
+    in property <[string]> conn-type-options: ["All Types"];
     in property <bool> backup-group-busy: false;
 
     // Backups
@@ -72,6 +74,9 @@ export component MainWindow inherits Window {
     in property <string> bk-group-filter-label: "All Groups";
     in property <string> bk-type-filter-label: "All Types";
     in property <string> bk-status-filter-label: "All Status";
+    in property <[string]> bk-group-options: ["All Groups"];
+    in property <[string]> bk-type-options: ["All Types"];
+    in property <[string]> bk-status-options: ["All Status"];
     in-out property <bool> bk-grouped-by-date: true;
 
     // Schedules & Retention
@@ -134,6 +139,7 @@ export component MainWindow inherits Window {
     in-out property <string> vps-form-fingerprint: "";
     in-out property <int> vps-form-target-id: 0;
     in-out property <string> vps-form-target-label: "Local backups/ storage ONLY";
+    in property <[string]> vps-target-options: ["Local backups/ storage ONLY"];
 
     // DB-to-DB Migrate Modal state
     in-out property <bool> migrate-modal-open: false;
@@ -142,6 +148,8 @@ export component MainWindow inherits Window {
     in-out property <string> migrate-src-label: "";
     in-out property <int> migrate-dst-id: 0;
     in-out property <string> migrate-dst-label: "";
+    in property <[string]> migrate-src-options: [];
+    in property <[string]> migrate-dst-options: [];
 
     // Connection Modal state
     in-out property <bool> conn-modal-open: false;
@@ -189,6 +197,7 @@ export component MainWindow inherits Window {
     in-out property <bool> sched-modal-open: false;
     in-out property <string> sched-form-name: "";
     in-out property <string> sched-form-group: "All";
+    in property <[string]> sched-group-options: ["All"];
     in-out property <string> sched-form-cron: "0 2 * * *";
 
     // Restore Modal state
@@ -229,8 +238,8 @@ export component MainWindow inherits Window {
     callback backup-group-named(string);
     callback toggle-run-in-background(bool);
     callback toggle-run-on-startup(bool);
-    callback cycle-conn-group-filter();
-    callback cycle-conn-type-filter();
+    callback pick-conn-group-filter(int);
+    callback pick-conn-type-filter(int);
     callback backup-group();
     callback backup-one-entry(string, int);
     callback open-add-connection();
@@ -241,9 +250,9 @@ export component MainWindow inherits Window {
     callback request-wipe-connection(int);
     callback delete-one-entry(string, int);
 
-    callback cycle-bk-group-filter();
-    callback cycle-bk-type-filter();
-    callback cycle-bk-status-filter();
+    callback pick-bk-group-filter(int);
+    callback pick-bk-type-filter(int);
+    callback pick-bk-status-filter(int);
     callback toggle-bk-grouped-view(bool);
     callback reveal-backup(int);
     callback open-restore-modal(int);
@@ -254,7 +263,7 @@ export component MainWindow inherits Window {
     callback request-delete-backup(int);
 
     callback open-add-schedule();
-    callback cycle-sched-group();
+    callback pick-sched-group(int);
     callback save-schedule(string, string, string);
     callback toggle-schedule(int);
     callback request-delete-schedule(int);
@@ -275,13 +284,13 @@ export component MainWindow inherits Window {
     callback open-edit-vps(int);
     callback generate-vps-key();
     callback preview-vps-fingerprint(string);
-    callback cycle-vps-target();
+    callback pick-vps-target(int);
     callback save-vps-peer(int, string, string, string, string, string, string, int);
     callback pull-vps-peer(int);
     callback request-delete-vps-peer(int);
     callback open-migrate-modal();
-    callback cycle-migrate-src();
-    callback cycle-migrate-dst();
+    callback pick-migrate-src(int);
+    callback pick-migrate-dst(int);
     callback submit-migrate();
 
     callback submit-delete-all-backups(string);
@@ -597,12 +606,14 @@ export component MainWindow inherits Window {
                 rows: root.connection-rows;
                 group-filter-label: root.conn-group-filter-label;
                 type-filter-label: root.conn-type-filter-label;
+                group-options: root.conn-group-options;
+                type-options: root.conn-type-options;
                 backup-group-busy: root.backup-group-busy;
                 open-guide => { root.open-page-guide("connections"); }
                 add-connection => { root.open-add-connection(); }
                 add-vps => { root.open-add-vps(); }
-                cycle-group-filter => { root.cycle-conn-group-filter(); }
-                cycle-type-filter => { root.cycle-conn-type-filter(); }
+                pick-group-filter(idx) => { root.pick-conn-group-filter(idx); }
+                pick-type-filter(idx) => { root.pick-conn-type-filter(idx); }
                 backup-group => { root.backup-group(); }
                 backup-one(origin, id) => { root.backup-one-entry(origin, id); }
                 edit-one(origin, id) => { root.edit-one-entry(origin, id); }
@@ -615,11 +626,14 @@ export component MainWindow inherits Window {
                 group-filter-label: root.bk-group-filter-label;
                 type-filter-label: root.bk-type-filter-label;
                 status-filter-label: root.bk-status-filter-label;
+                group-options: root.bk-group-options;
+                type-options: root.bk-type-options;
+                status-options: root.bk-status-options;
                 grouped-by-date <=> root.bk-grouped-by-date;
                 open-guide => { root.open-page-guide("backups"); }
-                cycle-group-filter => { root.cycle-bk-group-filter(); }
-                cycle-type-filter => { root.cycle-bk-type-filter(); }
-                cycle-status-filter => { root.cycle-bk-status-filter(); }
+                pick-group-filter(idx) => { root.pick-bk-group-filter(idx); }
+                pick-type-filter(idx) => { root.pick-bk-type-filter(idx); }
+                pick-status-filter(idx) => { root.pick-bk-status-filter(idx); }
                 toggle-grouped-view(on) => { root.toggle-bk-grouped-view(on); }
                 reveal-backup(id) => { root.reveal-backup(id); }
                 open-restore(id) => { root.open-restore-modal(id); }
@@ -1006,9 +1020,10 @@ export component MainWindow inherits Window {
                     font-weight: 500;
                     color: Palette.ink-2;
                 }
-                CycleButton {
-                    label: sched-form-group == "All" ? "All Connections" : sched-form-group;
-                    clicked => { root.cycle-sched-group(); }
+                Dropdown {
+                    options: sched-group-options;
+                    value: sched-form-group == "All" ? "All Connections" : sched-form-group;
+                    picked(idx) => { root.pick-sched-group(idx); }
                 }
             }
 
@@ -1488,9 +1503,10 @@ export component MainWindow inherits Window {
                     font-weight: 500;
                     color: Palette.ink-2;
                 }
-                CycleButton {
-                    label: vps-form-target-label;
-                    clicked => { root.cycle-vps-target(); }
+                Dropdown {
+                    options: vps-target-options;
+                    value: vps-form-target-label;
+                    picked(idx) => { root.pick-vps-target(idx); }
                 }
             }
 
@@ -1573,9 +1589,10 @@ export component MainWindow inherits Window {
                     font-weight: 500;
                     color: Palette.ink-2;
                 }
-                CycleButton {
-                    label: migrate-src-label;
-                    clicked => { root.cycle-migrate-src(); }
+                Dropdown {
+                    options: migrate-src-options;
+                    value: migrate-src-label;
+                    picked(idx) => { root.pick-migrate-src(idx); }
                 }
             }
 
@@ -1588,9 +1605,10 @@ export component MainWindow inherits Window {
                     font-weight: 500;
                     color: Palette.ink-2;
                 }
-                CycleButton {
-                    label: migrate-dst-label;
-                    clicked => { root.cycle-migrate-dst(); }
+                Dropdown {
+                    options: migrate-dst-options;
+                    value: migrate-dst-label;
+                    picked(idx) => { root.pick-migrate-dst(idx); }
                 }
             }
 
