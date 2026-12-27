@@ -122,6 +122,31 @@ export component StoneButton inherits Rectangle {
         mouse-cursor: enabled ? pointer : not-allowed;
         clicked => { root.clicked(); }
     }
+
+    // Icon-only buttons carry no visible label, so show one as a tooltip on hover.
+    if root.text == "" && touch.has-hover: Rectangle {
+        y: parent.height + 6px;
+        x: (parent.width - self.width) / 2;
+        width: tip-content.preferred-width;
+        height: 24px;
+        border-radius: Palette.r-sm;
+        background: Palette.tier-float;
+        border-width: 1px;
+        border-color: Palette.line-strong;
+
+        tip-content := HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            alignment: center;
+            Text {
+                text: root.a11y-label;
+                font-family: Palette.font-ui;
+                font-size: Type.min-label;
+                color: Palette.ink-1;
+                vertical-alignment: center;
+            }
+        }
+    }
 }
 
 export component PrimaryButton inherits StoneButton {
