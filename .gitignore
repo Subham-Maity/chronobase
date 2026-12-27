@@ -6,6 +6,7 @@ chronobase-data.json.corrupt-*
 chronobase.lock
 
 backups/
+/ui-snapshots/
 
 logs/
 
