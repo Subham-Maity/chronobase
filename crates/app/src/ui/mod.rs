@@ -2,6 +2,7 @@
 
 pub mod backups;
 pub mod bridge;
+pub mod busy;
 pub mod connections;
 pub mod danger;
 pub mod dashboard;
@@ -141,14 +142,32 @@ pub fn run_gui(state: Arc<AppState>, start_in_tray: bool) -> ExitCode {
     let weak = window.as_weak();
     let filters = Arc::new(Mutex::new(FilterState::default()));
     let filters_bg = Arc::clone(&filters);
+    let busy = busy::BusyMap::new();
+    busy::install(&window, &busy);
 
-    let rt = match BackgroundRuntime::start(Arc::clone(&state), move |st, cmd| {
-        let weak = weak.clone();
-        let filters = Arc::clone(&filters_bg);
-        Box::pin(async move {
-            handle_command(st, cmd, &weak, &filters).await;
-        })
-    }) {
+    let rt = match BackgroundRuntime::start(
+        Arc::clone(&state),
+        move |st, cmd| {
+            let weak = weak.clone();
+            let filters = Arc::clone(&filters_bg);
+            Box::pin(async move {
+                handle_command(st, cmd, &weak, &filters).await;
+            })
+        },
+        {
+            let busy = Arc::clone(&busy);
+            let ops = Arc::clone(&state.ops);
+            let weak = window.as_weak();
+            move |snapshot| {
+                let busy = Arc::clone(&busy);
+                let ops = Arc::clone(&ops);
+                let weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    busy::apply_snapshot(&busy, &ops, &weak, &snapshot);
+                });
+            }
+        },
+    ) {
         Ok(rt) => Rc::new(rt),
         Err(err) => {
             eprintln!("Failed to start background runtime: {err}");
@@ -167,11 +186,7 @@ pub fn run_gui(state: Arc<AppState>, start_in_tray: bool) -> ExitCode {
             }
         });
         let rt_bk = Rc::clone(&rt);
-        let weak_bk = window.as_weak();
         tray_inst.on_backup_all_now(move || {
-            if let Some(w) = weak_bk.upgrade() {
-                w.set_backup_all_busy(true);
-            }
             rt_bk.send(AppCommand::BackupGroup {
                 group_name: ALL_GROUPS.to_string(),
             });
@@ -285,11 +300,7 @@ fn wire_callbacks(
     // Dashboard Backup All & Group Backup
     {
         let rt = Rc::clone(rt);
-        let weak = window.as_weak();
         window.on_backup_all(move || {
-            if let Some(w) = weak.upgrade() {
-                w.set_backup_all_busy(true);
-            }
             rt.send(AppCommand::BackupGroup {
                 group_name: ALL_GROUPS.to_string(),
             });
@@ -297,11 +308,7 @@ fn wire_callbacks(
     }
     {
         let rt = Rc::clone(rt);
-        let weak = window.as_weak();
         window.on_backup_group_named(move |group_name| {
-            if let Some(w) = weak.upgrade() {
-                w.set_backup_group_busy(true);
-            }
             rt.send(AppCommand::BackupGroup {
                 group_name: group_name.into(),
             });
@@ -350,7 +357,6 @@ fn wire_callbacks(
     {
         let rt = Rc::clone(rt);
         let filters = Arc::clone(filters);
-        let weak = window.as_weak();
         window.on_backup_group(move || {
             let group_name = {
                 let f = filters.lock().unwrap_or_else(|p| p.into_inner());
@@ -358,9 +364,6 @@ fn wire_callbacks(
                     .clone()
                     .unwrap_or_else(|| ALL_GROUPS.to_string())
             };
-            if let Some(w) = weak.upgrade() {
-                w.set_backup_group_busy(true);
-            }
             rt.send(AppCommand::BackupGroup { group_name });
         });
     }
@@ -368,12 +371,8 @@ fn wire_callbacks(
     // Connection + VPS unified CRUD & row actions
     {
         let rt = Rc::clone(rt);
-        let weak = window.as_weak();
         window.on_backup_one_entry(move |origin, id| {
             if origin == "vps" {
-                if let Some(w) = weak.upgrade() {
-                    w.set_pull_busy(true);
-                }
                 rt.send(AppCommand::PullFromVps { peer_id: id as u64 });
             } else {
                 rt.send(AppCommand::BackupConnection {
@@ -758,18 +757,13 @@ fn wire_callbacks(
                 w.set_restore_other_url("".into());
                 w.set_restore_partial_objects("".into());
                 w.set_restore_confirm_input("".into());
-                w.set_restore_busy(false);
                 w.set_restore_modal_open(true);
             }
         });
     }
     {
         let rt = Rc::clone(rt);
-        let weak = window.as_weak();
         window.on_submit_restore(move |id, mode, other_url, partial_objects| {
-            if let Some(w) = weak.upgrade() {
-                w.set_restore_busy(true);
-            }
             let target = if mode == "same" {
                 RestoreTarget::SameDatabase
             } else {
@@ -1273,11 +1267,7 @@ fn wire_callbacks(
     }
     {
         let rt = Rc::clone(rt);
-        let weak = window.as_weak();
         window.on_pull_vps_peer(move |id| {
-            if let Some(w) = weak.upgrade() {
-                w.set_pull_busy(true);
-            }
             rt.send(AppCommand::PullFromVps { peer_id: id as u64 });
         });
     }
@@ -1349,7 +1339,6 @@ fn wire_callbacks(
                         .map(|c| format!("{} ({})", c.name, c.db_type.as_str()))
                         .collect(),
                 ));
-                w.set_migrate_busy(false);
                 w.set_migrate_modal_open(true);
             }
         });
@@ -1430,7 +1419,6 @@ fn wire_callbacks(
             } else {
                 MigrateEndpoint::Connection(src_id as u64)
             };
-            w.set_migrate_busy(true);
             rt.send(AppCommand::MigrateEndpoints {
                 source,
                 dest: MigrateEndpoint::Connection(dst_id as u64),
@@ -1636,13 +1624,6 @@ async fn handle_command(
                 }
                 Err(err) => show_toast(weak, err.to_string(), ToastKind::Error),
             }
-            let weak_c = weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = weak_c.upgrade() {
-                    w.set_backup_all_busy(false);
-                    w.set_backup_group_busy(false);
-                }
-            });
             refresh_all_views(&state, weak, filters).await;
         }
         AppCommand::BackupConnection { connection_id } => {
@@ -1721,21 +1702,12 @@ async fn handle_command(
                     let weak_c = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = weak_c.upgrade() {
-                            w.set_restore_busy(false);
                             w.set_restore_modal_open(false);
                         }
                     });
                     show_toast(weak, "Restore complete".to_string(), ToastKind::Success);
                 }
-                Err(err) => {
-                    let weak_c = weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(w) = weak_c.upgrade() {
-                            w.set_restore_busy(false);
-                        }
-                    });
-                    show_toast(weak, err.to_string(), ToastKind::Error);
-                }
+                Err(err) => show_toast(weak, err.to_string(), ToastKind::Error),
             }
         }
         AppCommand::DeleteBackup { backup_id } => {
@@ -1844,12 +1816,6 @@ async fn handle_command(
                 }
                 Err(err) => show_toast(weak, err.to_string(), ToastKind::Error),
             }
-            let weak_c = weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = weak_c.upgrade() {
-                    w.set_pull_busy(false);
-                }
-            });
             refresh_all_views(&state, weak, filters).await;
         }
         AppCommand::RevealBackup { backup_id } => {
@@ -1863,7 +1829,6 @@ async fn handle_command(
                     let weak_c = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = weak_c.upgrade() {
-                            w.set_migrate_busy(false);
                             w.set_migrate_modal_open(false);
                         }
                     });
@@ -1879,15 +1844,7 @@ async fn handle_command(
                     );
                     refresh_all_views(&state, weak, filters).await;
                 }
-                Err(err) => {
-                    let weak_c = weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(w) = weak_c.upgrade() {
-                            w.set_migrate_busy(false);
-                        }
-                    });
-                    show_toast(weak, err.to_string(), ToastKind::Error);
-                }
+                Err(err) => show_toast(weak, err.to_string(), ToastKind::Error),
             }
         }
         AppCommand::SetRunInBackground { enabled } => {

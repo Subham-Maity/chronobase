@@ -1,0 +1,43 @@
+// Progress tracking UI primitives (D15): every busy/result indicator a button shows
+// is driven by this global, which Rust re-evaluates by bumping `rev` on every change.
+
+import { Palette } from "../theme.slint";
+
+export global Ops {
+    // Bumped once per start/stage/end so the pure callbacks below are re-evaluated.
+    in-out property <int> rev: 0;
+    pure callback is-busy(string, int) -> bool;
+    pure callback stage(string, int) -> string;
+    pure callback percent(string, int) -> int;
+    // "" while running or unknown, "ok" or "failed" for a short window after it ends.
+    pure callback result(string, int) -> string;
+}
+
+export component Spinner inherits Rectangle {
+    in property <color> tint: Palette.signal;
+    in property <length> spinner-size: 14px;
+
+    width: spinner-size;
+    height: spinner-size;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        transform-rotation: mod(animation-tick() / 1ms, 900) / 900 * 360deg;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: "M12 2 a10 10 0 0 1 10 10";
+            fill: transparent;
+            stroke: tint;
+            stroke-width: 2.5px;
+            stroke-line-cap: round;
+        }
+    }
+}

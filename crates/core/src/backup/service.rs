@@ -38,6 +38,7 @@ use crate::connection::{
 };
 use crate::constant::{BACKUP_TIMEOUT, WIPE_TIMEOUT};
 use crate::offsite;
+use crate::ops::{OpHandle, OpKind, OperationHub};
 use crate::platform;
 use crate::security::{
     decrypt_cbenc_to_file, default_secret_vault, encrypt_file_to_cbenc, get_or_init_master_key,
@@ -109,6 +110,7 @@ pub struct DefaultBackupService {
     runner: Arc<dyn CommandRunner>,
     snapshot_op_lock: Arc<Mutex<()>>,
     conn_locks: Arc<std::sync::Mutex<HashMap<u64, Arc<Mutex<()>>>>>,
+    ops: Arc<OperationHub>,
 }
 
 impl DefaultBackupService {
@@ -128,6 +130,7 @@ impl DefaultBackupService {
             runner,
             snapshot_op_lock: Arc::new(Mutex::new(())),
             conn_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            ops: OperationHub::new(),
         }
     }
 
@@ -149,12 +152,25 @@ impl DefaultBackupService {
         self
     }
 
-    async fn run_backup_for_conn(&self, conn: &Connection) -> BackupRunResult {
+    /// Shares the app's single [`OperationHub`] so backup/restore progress reaches the UI.
+    pub fn with_ops(mut self, ops: Arc<OperationHub>) -> Self {
+        self.ops = ops;
+        self
+    }
+
+    async fn run_backup_for_conn(
+        &self,
+        conn: &Connection,
+        op: Option<&OpHandle>,
+    ) -> BackupRunResult {
         // B-07: serialize concurrent backup attempts for the same connection ID.
         let conn_mutex = self.conn_lock(conn.id);
         let _conn_guard = conn_mutex.lock().await;
         // Hold an OS sleep-inhibitor for the duration of the backup.
         let _sleep_guard = platform::SleepInhibitorGuard::acquire();
+        if let Some(op) = op {
+            op.stage("Checking disk space");
+        }
 
         let settings = self.store.read_with(|d| d.settings.clone());
         let mut run_log = Vec::new();
@@ -205,7 +221,7 @@ impl DefaultBackupService {
             }
         }
 
-        match self.execute_backup(conn, &settings, &mut run_log).await {
+        match self.execute_backup(conn, &settings, &mut run_log, op).await {
             Ok(outcome) => {
                 run_log.push(format!(
                     "SUCCESS: {} ({} bytes, encrypted={}, compressed={}, verified={})",
@@ -308,6 +324,7 @@ impl DefaultBackupService {
         conn: &Connection,
         settings: &AppSettings,
         run_log: &mut Vec<String>,
+        op: Option<&OpHandle>,
     ) -> Result<BackupOutcome, BackupError> {
         let group_slug = slugify(&conn.group_name);
         let name_slug = slugify(&conn.name);
@@ -357,6 +374,9 @@ impl DefaultBackupService {
             base_url
         };
 
+        if let Some(op) = op {
+            op.stage("Dumping");
+        }
         let (raw_path, raw_name, is_dir, verified, globals_file) = match conn.db_type {
             DbKind::Postgres => {
                 let bin = tool_status
@@ -385,7 +405,7 @@ impl DefaultBackupService {
                         .push(("PGSSLMODE".to_string(), "verify-full".to_string()));
                 }
                 run_log.push(format!("Running pg_dump (format={:?})", conn.pg_format));
-                let out = self.runner.run(spec).await?;
+                let out = run_with_part_ticker(op, &part_path, self.runner.run(spec)).await?;
                 if !out.stderr_tail.trim().is_empty() {
                     run_log.push(format!("pg_dump stderr: {}", out.stderr_tail.trim()));
                 }
@@ -497,7 +517,7 @@ impl DefaultBackupService {
                     spec.args.push("--oplog".to_string());
                 }
                 run_log.push("Running mongodump".into());
-                let mut out = self.runner.run(spec).await?;
+                let mut out = run_with_part_ticker(op, &part_dir, self.runner.run(spec)).await?;
                 if !out.success && is_config_flag_unsupported(&out.stderr_tail) {
                     tracing::warn!("mongodump rejected --config; retrying with --uri fallback");
                     let mut fallback =
@@ -505,7 +525,7 @@ impl DefaultBackupService {
                     if conn.mongo_oplog {
                         fallback.args.push("--oplog".to_string());
                     }
-                    out = self.runner.run(fallback).await?;
+                    out = run_with_part_ticker(op, &part_dir, self.runner.run(fallback)).await?;
                 }
                 drop(cfg_file);
                 if !out.stderr_tail.trim().is_empty() {
@@ -536,7 +556,7 @@ impl DefaultBackupService {
                 let part_path = target_dir.join(format!("{file_name}.part"));
                 let spec = build_mysqldump_spec(bin, &effective_url, &part_path, timeout)?;
                 run_log.push("Running mysqldump".into());
-                let out = self.runner.run(spec).await?;
+                let out = run_with_part_ticker(op, &part_path, self.runner.run(spec)).await?;
                 if !out.stderr_tail.trim().is_empty() {
                     run_log.push(format!("mysqldump stderr: {}", out.stderr_tail.trim()));
                 }
@@ -562,7 +582,7 @@ impl DefaultBackupService {
                 if let Some(bin) = tool_status.sqlite3 {
                     let spec = build_sqlite_backup_spec(bin, &effective_url, &part_path, timeout)?;
                     run_log.push("Running sqlite3 .backup".into());
-                    let out = self.runner.run(spec).await?;
+                    let out = run_with_part_ticker(op, &part_path, self.runner.run(spec)).await?;
                     if !out.success {
                         cleanup_path(&part_path);
                         return Err(BackupError::ProcessFailed(non_empty_err(
@@ -592,7 +612,7 @@ impl DefaultBackupService {
                 let part_path = target_dir.join(format!("{file_name}.part"));
                 let spec = build_redis_rdb_spec(bin, &effective_url, &part_path, timeout);
                 run_log.push("Running redis-cli --rdb".into());
-                let out = self.runner.run(spec).await?;
+                let out = run_with_part_ticker(op, &part_path, self.runner.run(spec)).await?;
                 if !out.success {
                     cleanup_path(&part_path);
                     return Err(BackupError::ProcessFailed(non_empty_err(
@@ -611,8 +631,15 @@ impl DefaultBackupService {
             }
         };
 
+        if let Some(op) = op {
+            op.stage("Checking the dump");
+        }
+
         // Optional encryption-at-rest (CBENC1) and/or gzip compression.
         let (final_full_path, final_name, encrypted, compressed) = if settings.encrypt_at_rest {
+            if let Some(op) = op {
+                op.stage("Encrypting");
+            }
             let vault = default_secret_vault(self.store.data_dir());
             let (master_key, _recovery) = get_or_init_master_key(vault.as_ref())
                 .map_err(|e| BackupError::Validation(format!("Key vault error: {e}")))?;
@@ -640,6 +667,9 @@ impl DefaultBackupService {
             && conn.db_type == DbKind::Postgres
             && conn.pg_format == PgBackupFormat::PlainSql
         {
+            if let Some(op) = op {
+                op.stage("Compressing");
+            }
             let gz_name = format!("{raw_name}.gz");
             let gz_part = target_dir.join(format!("{gz_name}.part"));
             let gz_full = target_dir.join(&gz_name);
@@ -664,6 +694,9 @@ impl DefaultBackupService {
             (full_path, raw_name, false, false)
         };
 
+        if let Some(op) = op {
+            op.stage("Saving");
+        }
         let size = path_size(&final_full_path);
         let rel_path = format!("{group_slug}/{date_folder}/{final_name}");
 
@@ -784,7 +817,19 @@ impl BackupService for DefaultBackupService {
                 .find_by_id(connection_id)
                 .map_err(|e| BackupError::Validation(e.to_string()))?
                 .ok_or(BackupError::ConnectionNotFound(connection_id))?;
-            Ok(self.run_backup_for_conn(&conn).await)
+            let op = self.ops.begin(
+                &format!("backup:direct:{connection_id}"),
+                OpKind::Backup,
+                &conn.name,
+            );
+            let result = self.run_backup_for_conn(&conn, Some(&op)).await;
+            match result.entry.status {
+                BackupStatus::Success => op.succeed(),
+                BackupStatus::Failed => {
+                    op.fail(result.entry.error_msg.as_deref().unwrap_or("Backup failed"))
+                }
+            }
+            Ok(result)
         })
     }
 
@@ -798,6 +843,12 @@ impl BackupService for DefaultBackupService {
                 .conn_repo
                 .list_by_group(&group)
                 .map_err(|e| BackupError::Validation(e.to_string()))?;
+            let total = conns.len() as u64;
+            let op = self.ops.begin(
+                &format!("backup:group:{group}"),
+                OpKind::Backup,
+                &format!("Backing up {group}"),
+            );
             let max_conc = self
                 .store
                 .read_with(|d| d.settings.max_concurrent_backups)
@@ -809,14 +860,24 @@ impl BackupService for DefaultBackupService {
                 let permit_sem = Arc::clone(&sem);
                 join_set.spawn(async move {
                     let _permit = permit_sem.acquire_owned().await;
-                    svc.run_backup_for_conn(&conn).await
+                    svc.run_backup_for_conn(&conn, None).await
                 });
             }
             let mut results = Vec::new();
+            let mut failed = 0u64;
             while let Some(res) = join_set.join_next().await {
                 if let Ok(r) = res {
+                    if r.entry.status != BackupStatus::Success {
+                        failed += 1;
+                    }
                     results.push(r);
+                    op.progress(results.len() as u64, total.max(1));
                 }
+            }
+            if failed == 0 {
+                op.succeed();
+            } else {
+                op.fail(&format!("{failed} of {total} backups failed"));
             }
             Ok(results)
         })
@@ -828,256 +889,17 @@ impl BackupService for DefaultBackupService {
         target: RestoreTarget,
     ) -> Pin<Box<dyn Future<Output = Result<(), BackupError>> + Send + '_>> {
         Box::pin(async move {
-            let _op_guard = self.snapshot_op_lock.lock().await;
-            let entry = self
-                .backup_repo
-                .find_by_id(backup_id)?
-                .ok_or(BackupError::NotFound(backup_id))?;
-
-            let disk_path = self.store.resolve_backup_path(&entry.file_path)?;
-            if !disk_path.exists() {
-                return Err(BackupError::FileMissingOnDisk);
+            let op = self.ops.begin(
+                &format!("restore:{backup_id}"),
+                OpKind::Restore,
+                &format!("Restoring backup #{backup_id}"),
+            );
+            let result = self.restore_inner(backup_id, target, &op).await;
+            match &result {
+                Ok(()) => op.succeed(),
+                Err(e) => op.fail(&e.to_string()),
             }
-
-            let (target_url, is_same_db, partial_objects) = match target {
-                RestoreTarget::SameDatabase => {
-                    let conn = self
-                        .conn_repo
-                        .find_by_id(entry.connection_id)
-                        .map_err(|e| BackupError::Validation(e.to_string()))?
-                        .ok_or_else(|| {
-                            BackupError::Validation(
-                                "Original connection not found — use Different Database instead"
-                                    .to_string(),
-                            )
-                        })?;
-                    // B-09: always take a pre-restore safety snapshot before overwriting live data.
-                    let safety = self.run_backup_for_conn(&conn).await;
-                    if safety.entry.status != BackupStatus::Success {
-                        return Err(BackupError::Validation(format!(
-                            "Pre-restore safety snapshot failed (restore aborted): {}",
-                            safety
-                                .entry
-                                .error_msg
-                                .unwrap_or_else(|| "unknown error".to_string())
-                        )));
-                    }
-                    (conn.url, true, Vec::new())
-                }
-                RestoreTarget::DifferentDatabase(url) => {
-                    if url.is_blank() {
-                        return Err(BackupError::Validation(
-                            "Target database URL is required".to_string(),
-                        ));
-                    }
-                    (url, false, Vec::new())
-                }
-                RestoreTarget::PartialDifferentDatabase { url, objects } => {
-                    if url.is_blank() {
-                        return Err(BackupError::Validation(
-                            "Target database URL is required".to_string(),
-                        ));
-                    }
-                    if objects.is_empty() {
-                        return Err(BackupError::Validation(
-                            "At least one table or collection name is required for partial restore"
-                                .to_string(),
-                        ));
-                    }
-                    (url, false, objects)
-                }
-                RestoreTarget::MigrateDatabase(url) => {
-                    if url.is_blank() {
-                        return Err(BackupError::Validation(
-                            "Target database URL is required".to_string(),
-                        ));
-                    }
-                    (url, true, Vec::new())
-                }
-            };
-
-            // Verify integrity manifest sidecar if present before restoring.
-            verify_manifest_if_present(&disk_path).map_err(|e| {
-                BackupError::Validation(format!("Manifest verification failed: {e}"))
-            })?;
-
-            // Decrypt/decompress into a temporary staging path if needed (cleaned up on drop).
-            let _temp_restore_guard = TempRestoreCleanup::new(self.store.data_dir().join(format!(
-                "tmp_restore_{backup_id}_{}",
-                Local::now().timestamp_millis()
-            )));
-            let restore_path = if entry.encrypted
-                || disk_path.extension().and_then(|e| e.to_str()) == Some("cbenc")
-            {
-                let vault = default_secret_vault(self.store.data_dir());
-                let (master_key, _recovery) = get_or_init_master_key(vault.as_ref())
-                    .map_err(|e| BackupError::Validation(format!("Key vault error: {e}")))?;
-                fs::create_dir_all(&_temp_restore_guard.dir)?;
-                let is_dir_dump = entry.db_type == DbKind::Mongodb
-                    || (!entry.file_path.contains(".sql") && !entry.file_path.contains(".dump"));
-                if is_dir_dump {
-                    let out_dir = _temp_restore_guard.dir.join("dump");
-                    unpack_cbenc_to_dir(&disk_path, &out_dir, &master_key)
-                        .map_err(|e| BackupError::Validation(format!("Decryption failed: {e}")))?;
-                    out_dir
-                } else {
-                    let ext = if entry.file_path.contains(".dump") {
-                        "dump"
-                    } else {
-                        "sql"
-                    };
-                    let out_file = _temp_restore_guard.dir.join(format!("restore.{ext}"));
-                    decrypt_cbenc_to_file(&disk_path, &out_file, &master_key)
-                        .map_err(|e| BackupError::Validation(format!("Decryption failed: {e}")))?;
-                    out_file
-                }
-            } else if disk_path.extension().and_then(|e| e.to_str()) == Some("gz") {
-                fs::create_dir_all(&_temp_restore_guard.dir)?;
-                let out_file = _temp_restore_guard.dir.join("restore.sql");
-                gunzip_file(&disk_path, &out_file)?;
-                out_file
-            } else {
-                disk_path.clone()
-            };
-
-            let tool_status = self.tools.status().await;
-
-            match entry.db_type {
-                DbKind::Postgres => {
-                    let is_archive = restore_path.is_dir()
-                        || restore_path.extension().and_then(|e| e.to_str()) == Some("dump");
-                    if is_archive {
-                        let pg_dump_bin = tool_status
-                            .pg_dump
-                            .or(tool_status.psql)
-                            .ok_or(BackupError::ToolMissing { tool: "pg_restore" })?;
-                        let bin = sibling_pg_tool(&pg_dump_bin, "pg_restore")
-                            .ok_or(BackupError::ToolMissing { tool: "pg_restore" })?;
-                        let spec = if partial_objects.is_empty() {
-                            build_pg_restore_spec(
-                                bin,
-                                target_url.expose(),
-                                &restore_path,
-                                None,
-                                BACKUP_TIMEOUT,
-                            )?
-                        } else {
-                            build_pg_restore_partial_spec(
-                                bin,
-                                target_url.expose(),
-                                &restore_path,
-                                &partial_objects,
-                                BACKUP_TIMEOUT,
-                            )?
-                        };
-                        let out = self.runner.run(spec).await?;
-                        if !out.success {
-                            return Err(BackupError::ProcessFailed(non_empty_err(
-                                out.stderr_tail,
-                                "pg_restore failed",
-                            )));
-                        }
-                    } else {
-                        let bin = tool_status
-                            .psql
-                            .ok_or(BackupError::ToolMissing { tool: "psql" })?;
-                        let spec = build_psql_restore_spec(
-                            bin,
-                            target_url.expose(),
-                            &restore_path,
-                            BACKUP_TIMEOUT,
-                        )?;
-                        let out = self.runner.run(spec).await?;
-                        if !out.success {
-                            return Err(BackupError::ProcessFailed(non_empty_err(
-                                out.stderr_tail,
-                                "psql restore failed",
-                            )));
-                        }
-                    }
-                }
-                DbKind::Mongodb => {
-                    let bin = tool_status.mongorestore.ok_or(BackupError::ToolMissing {
-                        tool: "mongorestore",
-                    })?;
-                    let yaml_cfg = format!("uri: \"{}\"\n", escape_yaml(target_url.expose()));
-                    let cfg_file = TempSecretFile::create(
-                        self.store.data_dir(),
-                        "mongorestore_cfg",
-                        "yaml",
-                        &yaml_cfg,
-                    )?;
-
-                    let mut spec = build_mongorestore_spec(
-                        bin.clone(),
-                        Some(cfg_file.path()),
-                        target_url.expose(),
-                        &restore_path,
-                        is_same_db,
-                        BACKUP_TIMEOUT,
-                    );
-                    for ns in &partial_objects {
-                        spec.args.push(format!("--nsInclude={ns}"));
-                    }
-                    let mut out = self.runner.run(spec).await?;
-                    if !out.success && is_config_flag_unsupported(&out.stderr_tail) {
-                        let fallback = build_mongorestore_spec(
-                            bin,
-                            None,
-                            target_url.expose(),
-                            &restore_path,
-                            is_same_db,
-                            BACKUP_TIMEOUT,
-                        );
-                        out = self.runner.run(fallback).await?;
-                    }
-                    drop(cfg_file);
-
-                    if !out.success {
-                        return Err(BackupError::ProcessFailed(non_empty_err(
-                            out.stderr_tail,
-                            "mongorestore failed",
-                        )));
-                    }
-                }
-                DbKind::Mysql => {
-                    let bin = tool_status
-                        .mysql
-                        .ok_or(BackupError::ToolMissing { tool: "mysql" })?;
-                    let (mut args, env) = build_mysql_conn_args(target_url.expose())?;
-                    let escaped = restore_path.to_string_lossy().replace('\'', "''");
-                    args.push("-e".to_string());
-                    args.push(format!("source {escaped}"));
-                    let out = self
-                        .runner
-                        .run(CommandSpec {
-                            program: bin,
-                            args,
-                            env,
-                            timeout: BACKUP_TIMEOUT,
-                        })
-                        .await?;
-                    if !out.success {
-                        return Err(BackupError::ProcessFailed(non_empty_err(
-                            out.stderr_tail,
-                            "mysql restore failed",
-                        )));
-                    }
-                }
-                DbKind::Sqlite => {
-                    let dest = sqlite_path_from_url(target_url.expose())?;
-                    fs::copy(&restore_path, &dest)?;
-                }
-                DbKind::Redis => {
-                    return Err(BackupError::Validation(
-                        "Redis RDB restore requires placing the .rdb file on the Redis server data directory"
-                            .to_string(),
-                    ));
-                }
-            }
-
-            tracing::info!(backup_id, is_same_db, "restore completed");
-            Ok(())
+            result
         })
     }
 
@@ -1086,74 +908,17 @@ impl BackupService for DefaultBackupService {
         connection_id: u64,
     ) -> Pin<Box<dyn Future<Output = Result<(), BackupError>> + Send + '_>> {
         Box::pin(async move {
-            let conn = self
-                .conn_repo
-                .find_by_id(connection_id)
-                .map_err(|e| BackupError::Validation(e.to_string()))?
-                .ok_or(BackupError::ConnectionNotFound(connection_id))?;
-
-            let tool_status = self.tools.status().await;
-
-            match conn.db_type {
-                DbKind::Postgres => {
-                    let bin = tool_status
-                        .psql
-                        .ok_or(BackupError::ToolMissing { tool: "psql" })?;
-                    let spec = build_psql_wipe_spec(bin, conn.url.expose(), WIPE_TIMEOUT)?;
-                    let out = self.runner.run(spec).await?;
-                    if !out.success {
-                        return Err(BackupError::ProcessFailed(non_empty_err(
-                            out.stderr_tail,
-                            "psql wipe failed",
-                        )));
-                    }
-                }
-                DbKind::Mongodb => {
-                    let bin = tool_status
-                        .mongosh
-                        .ok_or(BackupError::ToolMissing { tool: "mongosh" })?;
-                    // Security: write a 0600 temporary JS script so the MongoDB URI
-                    // is never exposed in argv.
-                    let script = format!(
-                        "const db = connect({}); db.getCollectionNames().forEach(c => db.getCollection(c).drop());\n",
-                        serde_json::to_string(conn.url.expose()).unwrap_or_default()
-                    );
-                    let js_file = TempSecretFile::create(
-                        self.store.data_dir(),
-                        "mongosh_wipe",
-                        "js",
-                        &script,
-                    )?;
-                    let spec = CommandSpec {
-                        program: bin,
-                        args: vec![
-                            "--nodb".to_string(),
-                            "--quiet".to_string(),
-                            "--file".to_string(),
-                            js_file.path().to_string_lossy().into_owned(),
-                        ],
-                        env: Vec::new(),
-                        timeout: WIPE_TIMEOUT,
-                    };
-                    let out = self.runner.run(spec).await?;
-                    drop(js_file);
-                    if !out.success {
-                        return Err(BackupError::ProcessFailed(non_empty_err(
-                            out.stderr_tail,
-                            "mongosh wipe failed",
-                        )));
-                    }
-                }
-                DbKind::Mysql | DbKind::Sqlite | DbKind::Redis => {
-                    return Err(BackupError::Validation(format!(
-                        "Database wipe is not supported for {} connections",
-                        conn.db_type.display_name()
-                    )));
-                }
+            let op = self.ops.begin(
+                &format!("wipe:{connection_id}"),
+                OpKind::Wipe,
+                "Wiping database",
+            );
+            let result = self.wipe_database_inner(connection_id).await;
+            match &result {
+                Ok(()) => op.succeed(),
+                Err(e) => op.fail(&e.to_string()),
             }
-
-            tracing::info!(connection_id, "database wiped");
-            Ok(())
+            result
         })
     }
 
@@ -1242,6 +1007,335 @@ impl BackupService for DefaultBackupService {
         }
 
         platform::reveal_in_file_manager(&safe_path)?;
+        Ok(())
+    }
+}
+
+impl DefaultBackupService {
+    async fn restore_inner(
+        &self,
+        backup_id: u64,
+        target: RestoreTarget,
+        op: &OpHandle,
+    ) -> Result<(), BackupError> {
+        let _op_guard = self.snapshot_op_lock.lock().await;
+        let entry = self
+            .backup_repo
+            .find_by_id(backup_id)?
+            .ok_or(BackupError::NotFound(backup_id))?;
+
+        let disk_path = self.store.resolve_backup_path(&entry.file_path)?;
+        if !disk_path.exists() {
+            return Err(BackupError::FileMissingOnDisk);
+        }
+
+        let (target_url, is_same_db, partial_objects) = match target {
+            RestoreTarget::SameDatabase => {
+                let conn = self
+                    .conn_repo
+                    .find_by_id(entry.connection_id)
+                    .map_err(|e| BackupError::Validation(e.to_string()))?
+                    .ok_or_else(|| {
+                        BackupError::Validation(
+                            "Original connection not found — use Different Database instead"
+                                .to_string(),
+                        )
+                    })?;
+                // B-09: always take a pre-restore safety snapshot before overwriting live data.
+                op.stage("Safety backup");
+                let safety = self.run_backup_for_conn(&conn, None).await;
+                if safety.entry.status != BackupStatus::Success {
+                    return Err(BackupError::Validation(format!(
+                        "Pre-restore safety snapshot failed (restore aborted): {}",
+                        safety
+                            .entry
+                            .error_msg
+                            .unwrap_or_else(|| "unknown error".to_string())
+                    )));
+                }
+                (conn.url, true, Vec::new())
+            }
+            RestoreTarget::DifferentDatabase(url) => {
+                if url.is_blank() {
+                    return Err(BackupError::Validation(
+                        "Target database URL is required".to_string(),
+                    ));
+                }
+                (url, false, Vec::new())
+            }
+            RestoreTarget::PartialDifferentDatabase { url, objects } => {
+                if url.is_blank() {
+                    return Err(BackupError::Validation(
+                        "Target database URL is required".to_string(),
+                    ));
+                }
+                if objects.is_empty() {
+                    return Err(BackupError::Validation(
+                        "At least one table or collection name is required for partial restore"
+                            .to_string(),
+                    ));
+                }
+                (url, false, objects)
+            }
+            RestoreTarget::MigrateDatabase(url) => {
+                if url.is_blank() {
+                    return Err(BackupError::Validation(
+                        "Target database URL is required".to_string(),
+                    ));
+                }
+                (url, true, Vec::new())
+            }
+        };
+
+        // Verify integrity manifest sidecar if present before restoring.
+        op.stage("Checking file");
+        verify_manifest_if_present(&disk_path)
+            .map_err(|e| BackupError::Validation(format!("Manifest verification failed: {e}")))?;
+
+        // Decrypt/decompress into a temporary staging path if needed (cleaned up on drop).
+        op.stage("Decrypting");
+        let _temp_restore_guard = TempRestoreCleanup::new(self.store.data_dir().join(format!(
+            "tmp_restore_{backup_id}_{}",
+            Local::now().timestamp_millis()
+        )));
+        let restore_path =
+            if entry.encrypted || disk_path.extension().and_then(|e| e.to_str()) == Some("cbenc") {
+                let vault = default_secret_vault(self.store.data_dir());
+                let (master_key, _recovery) = get_or_init_master_key(vault.as_ref())
+                    .map_err(|e| BackupError::Validation(format!("Key vault error: {e}")))?;
+                fs::create_dir_all(&_temp_restore_guard.dir)?;
+                let is_dir_dump = entry.db_type == DbKind::Mongodb
+                    || (!entry.file_path.contains(".sql") && !entry.file_path.contains(".dump"));
+                if is_dir_dump {
+                    let out_dir = _temp_restore_guard.dir.join("dump");
+                    unpack_cbenc_to_dir(&disk_path, &out_dir, &master_key)
+                        .map_err(|e| BackupError::Validation(format!("Decryption failed: {e}")))?;
+                    out_dir
+                } else {
+                    let ext = if entry.file_path.contains(".dump") {
+                        "dump"
+                    } else {
+                        "sql"
+                    };
+                    let out_file = _temp_restore_guard.dir.join(format!("restore.{ext}"));
+                    decrypt_cbenc_to_file(&disk_path, &out_file, &master_key)
+                        .map_err(|e| BackupError::Validation(format!("Decryption failed: {e}")))?;
+                    out_file
+                }
+            } else if disk_path.extension().and_then(|e| e.to_str()) == Some("gz") {
+                fs::create_dir_all(&_temp_restore_guard.dir)?;
+                let out_file = _temp_restore_guard.dir.join("restore.sql");
+                gunzip_file(&disk_path, &out_file)?;
+                out_file
+            } else {
+                disk_path.clone()
+            };
+
+        op.stage("Restoring");
+        let tool_status = self.tools.status().await;
+
+        match entry.db_type {
+            DbKind::Postgres => {
+                let is_archive = restore_path.is_dir()
+                    || restore_path.extension().and_then(|e| e.to_str()) == Some("dump");
+                if is_archive {
+                    let pg_dump_bin = tool_status
+                        .pg_dump
+                        .or(tool_status.psql)
+                        .ok_or(BackupError::ToolMissing { tool: "pg_restore" })?;
+                    let bin = sibling_pg_tool(&pg_dump_bin, "pg_restore")
+                        .ok_or(BackupError::ToolMissing { tool: "pg_restore" })?;
+                    let spec = if partial_objects.is_empty() {
+                        build_pg_restore_spec(
+                            bin,
+                            target_url.expose(),
+                            &restore_path,
+                            None,
+                            BACKUP_TIMEOUT,
+                        )?
+                    } else {
+                        build_pg_restore_partial_spec(
+                            bin,
+                            target_url.expose(),
+                            &restore_path,
+                            &partial_objects,
+                            BACKUP_TIMEOUT,
+                        )?
+                    };
+                    let out = self.runner.run(spec).await?;
+                    if !out.success {
+                        return Err(BackupError::ProcessFailed(non_empty_err(
+                            out.stderr_tail,
+                            "pg_restore failed",
+                        )));
+                    }
+                } else {
+                    let bin = tool_status
+                        .psql
+                        .ok_or(BackupError::ToolMissing { tool: "psql" })?;
+                    let spec = build_psql_restore_spec(
+                        bin,
+                        target_url.expose(),
+                        &restore_path,
+                        BACKUP_TIMEOUT,
+                    )?;
+                    let out = self.runner.run(spec).await?;
+                    if !out.success {
+                        return Err(BackupError::ProcessFailed(non_empty_err(
+                            out.stderr_tail,
+                            "psql restore failed",
+                        )));
+                    }
+                }
+            }
+            DbKind::Mongodb => {
+                let bin = tool_status.mongorestore.ok_or(BackupError::ToolMissing {
+                    tool: "mongorestore",
+                })?;
+                let yaml_cfg = format!("uri: \"{}\"\n", escape_yaml(target_url.expose()));
+                let cfg_file = TempSecretFile::create(
+                    self.store.data_dir(),
+                    "mongorestore_cfg",
+                    "yaml",
+                    &yaml_cfg,
+                )?;
+
+                let mut spec = build_mongorestore_spec(
+                    bin.clone(),
+                    Some(cfg_file.path()),
+                    target_url.expose(),
+                    &restore_path,
+                    is_same_db,
+                    BACKUP_TIMEOUT,
+                );
+                for ns in &partial_objects {
+                    spec.args.push(format!("--nsInclude={ns}"));
+                }
+                let mut out = self.runner.run(spec).await?;
+                if !out.success && is_config_flag_unsupported(&out.stderr_tail) {
+                    let fallback = build_mongorestore_spec(
+                        bin,
+                        None,
+                        target_url.expose(),
+                        &restore_path,
+                        is_same_db,
+                        BACKUP_TIMEOUT,
+                    );
+                    out = self.runner.run(fallback).await?;
+                }
+                drop(cfg_file);
+
+                if !out.success {
+                    return Err(BackupError::ProcessFailed(non_empty_err(
+                        out.stderr_tail,
+                        "mongorestore failed",
+                    )));
+                }
+            }
+            DbKind::Mysql => {
+                let bin = tool_status
+                    .mysql
+                    .ok_or(BackupError::ToolMissing { tool: "mysql" })?;
+                let (mut args, env) = build_mysql_conn_args(target_url.expose())?;
+                let escaped = restore_path.to_string_lossy().replace('\'', "''");
+                args.push("-e".to_string());
+                args.push(format!("source {escaped}"));
+                let out = self
+                    .runner
+                    .run(CommandSpec {
+                        program: bin,
+                        args,
+                        env,
+                        timeout: BACKUP_TIMEOUT,
+                    })
+                    .await?;
+                if !out.success {
+                    return Err(BackupError::ProcessFailed(non_empty_err(
+                        out.stderr_tail,
+                        "mysql restore failed",
+                    )));
+                }
+            }
+            DbKind::Sqlite => {
+                let dest = sqlite_path_from_url(target_url.expose())?;
+                fs::copy(&restore_path, &dest)?;
+            }
+            DbKind::Redis => {
+                return Err(BackupError::Validation(
+                        "Redis RDB restore requires placing the .rdb file on the Redis server data directory"
+                            .to_string(),
+                    ));
+            }
+        }
+
+        tracing::info!(backup_id, is_same_db, "restore completed");
+        Ok(())
+    }
+
+    async fn wipe_database_inner(&self, connection_id: u64) -> Result<(), BackupError> {
+        let conn = self
+            .conn_repo
+            .find_by_id(connection_id)
+            .map_err(|e| BackupError::Validation(e.to_string()))?
+            .ok_or(BackupError::ConnectionNotFound(connection_id))?;
+
+        let tool_status = self.tools.status().await;
+
+        match conn.db_type {
+            DbKind::Postgres => {
+                let bin = tool_status
+                    .psql
+                    .ok_or(BackupError::ToolMissing { tool: "psql" })?;
+                let spec = build_psql_wipe_spec(bin, conn.url.expose(), WIPE_TIMEOUT)?;
+                let out = self.runner.run(spec).await?;
+                if !out.success {
+                    return Err(BackupError::ProcessFailed(non_empty_err(
+                        out.stderr_tail,
+                        "psql wipe failed",
+                    )));
+                }
+            }
+            DbKind::Mongodb => {
+                let bin = tool_status
+                    .mongosh
+                    .ok_or(BackupError::ToolMissing { tool: "mongosh" })?;
+                // Security: write a 0600 temporary JS script so the MongoDB URI
+                // is never exposed in argv.
+                let script = format!(
+                    "const db = connect({}); db.getCollectionNames().forEach(c => db.getCollection(c).drop());\n",
+                    serde_json::to_string(conn.url.expose()).unwrap_or_default()
+                );
+                let js_file =
+                    TempSecretFile::create(self.store.data_dir(), "mongosh_wipe", "js", &script)?;
+                let spec = CommandSpec {
+                    program: bin,
+                    args: vec![
+                        "--nodb".to_string(),
+                        "--quiet".to_string(),
+                        "--file".to_string(),
+                        js_file.path().to_string_lossy().into_owned(),
+                    ],
+                    env: Vec::new(),
+                    timeout: WIPE_TIMEOUT,
+                };
+                let out = self.runner.run(spec).await?;
+                drop(js_file);
+                if !out.success {
+                    return Err(BackupError::ProcessFailed(non_empty_err(
+                        out.stderr_tail,
+                        "mongosh wipe failed",
+                    )));
+                }
+            }
+            DbKind::Mysql | DbKind::Sqlite | DbKind::Redis => {
+                return Err(BackupError::Validation(format!(
+                    "Database wipe is not supported for {} connections",
+                    conn.db_type.display_name()
+                )));
+            }
+        }
+
+        tracing::info!(connection_id, "database wiped");
         Ok(())
     }
 }
@@ -1380,6 +1474,48 @@ fn path_size(path: &Path) -> u64 {
     entries.flatten().map(|e| path_size(&e.path())).sum()
 }
 
+/// Formats a byte count into human-readable units for a stage message (`"0 B"`, `"148 MB"`).
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut val = bytes as f64;
+    let mut idx = 0;
+    while val >= 1024.0 && idx < UNITS.len() - 1 {
+        val /= 1024.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{val:.1} {}", UNITS[idx])
+    }
+}
+
+/// Runs `fut` while, once a second, polling `part_path`'s size and reporting it on `op` as
+/// `"Dumping · <size>"`. Stops the ticker before returning. A no-op pass-through when `op` is
+/// `None`.
+async fn run_with_part_ticker<F, T>(op: Option<&OpHandle>, part_path: &Path, fut: F) -> T
+where
+    F: Future<Output = T>,
+{
+    let Some(op) = op else {
+        return fut.await;
+    };
+    let stage_handle = op.stage_handle();
+    let part_path = part_path.to_path_buf();
+    let ticker = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            let size = path_size(&part_path);
+            stage_handle.stage(&format!("Dumping · {}", format_bytes(size)));
+        }
+    });
+    let result = fut.await;
+    ticker.abort();
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1465,6 +1601,93 @@ mod tests {
         let res = svc.backup_connection(conn.id).await.expect("run");
         assert_eq!(res.entry.status, BackupStatus::Failed);
         assert_eq!(res.entry.error_msg.as_deref(), Some("connection refused"));
+
+        drop(svc);
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mock_runner_proves_backup_stage_order() {
+        use crate::ops::OpState;
+
+        let dir = temp_dir("stage_order");
+        let store = Arc::new(JsonStore::open(dir.clone()).expect("open"));
+        let conn_repo = Arc::new(StoreConnectionRepository::new(Arc::clone(&store)));
+        let bk_repo = Arc::new(StoreBackupRepository::new(Arc::clone(&store)));
+        let conn = conn_repo
+            .create(CreateConnectionInput {
+                name: "Prod".into(),
+                group_name: "".into(),
+                db_type: DbKind::Postgres,
+                url: Secret::new("postgresql://u:pw@localhost:5432/db"),
+                notes: "".into(),
+                retention: None,
+                backup_timeout_secs: None,
+                pg_format: Default::default(),
+                pg_jobs: None,
+                include_globals: false,
+            })
+            .expect("conn");
+
+        let mut mock = MockCommandRunner::new();
+        mock.expect_run().returning(|spec| {
+            if let Some(idx) = spec.args.iter().position(|a| a == "-f")
+                && let Some(path) = spec.args.get(idx + 1)
+            {
+                let _ = fs::write(path, b"-- dummy dump --");
+            }
+            Box::pin(async {
+                Ok(CommandOutput {
+                    success: true,
+                    exit_code: Some(0),
+                    stderr_tail: String::new(),
+                })
+            })
+        });
+
+        let tools = Arc::new(StubTools(ToolStatus {
+            pg_dump: Some(PathBuf::from("pg_dump")),
+            ..Default::default()
+        }));
+
+        let hub = OperationHub::new();
+        let svc = DefaultBackupService::new(
+            Arc::clone(&store),
+            conn_repo,
+            bk_repo,
+            tools,
+            Arc::new(mock),
+        )
+        .with_ops(Arc::clone(&hub));
+
+        let mut rx = hub.subscribe();
+        let res = svc.backup_connection(conn.id).await.expect("run");
+        assert_eq!(res.entry.status, BackupStatus::Success);
+
+        let mut stages: Vec<String> = Vec::new();
+        while let Ok(snap) = rx.try_recv() {
+            if snap.state != OpState::Running || snap.stage.is_empty() {
+                continue;
+            }
+            let normalized = if snap.stage.starts_with("Dumping") {
+                "Dumping".to_string()
+            } else {
+                snap.stage.clone()
+            };
+            if stages.last() != Some(&normalized) {
+                stages.push(normalized);
+            }
+        }
+        assert_eq!(
+            stages,
+            vec![
+                "Checking disk space",
+                "Dumping",
+                "Checking the dump",
+                "Saving"
+            ]
+        );
 
         drop(svc);
         drop(store);

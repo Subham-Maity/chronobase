@@ -1,0 +1,135 @@
+// Activity panel (D15 §2.5): lists every running operation plus the last 20 results,
+// driven by `OperationHub::snapshot()` pushed in from Rust whenever an op event arrives.
+
+import { ScrollView } from "std-widgets.slint";
+import { Palette, Type, Space, Motion } from "../theme.slint";
+import { Icon, Icons } from "../icons.slint";
+import { Spinner } from "./ops.slint";
+
+export struct ActivityRow {
+    key: string,
+    label: string,
+    stage: string,
+    // "running", "ok" or "failed"
+    state: string,
+    when-text: string,
+}
+
+export component ActivityPanel inherits Rectangle {
+    in property <bool> open: false;
+    in property <[ActivityRow]> rows: [];
+    callback close();
+
+    x: 0px;
+    y: 0px;
+    width: 100%;
+    height: 100%;
+    opacity: open ? 1.0 : 0.0;
+    visible: self.opacity > 0.01;
+    background: rgba(10, 9, 8, 0.55);
+    animate opacity { duration: Motion.base; easing: ease-out; }
+
+    TouchArea {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        enabled: root.open;
+        clicked => { root.close(); }
+    }
+
+    panel := Rectangle {
+        x: open ? parent.width - self.width : parent.width;
+        y: 0px;
+        width: 360px;
+        height: 100%;
+        background: Palette.tier-float;
+        border-width: 1px;
+        border-color: Palette.line-strong;
+        animate x { duration: Motion.base; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+
+        // Eats clicks so they don't fall through to the backdrop's close handler.
+        TouchArea {}
+
+        VerticalLayout {
+            padding: Space.s16;
+            spacing: Space.s12;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Activity";
+                    font-family: Palette.font-ui;
+                    font-size: Type.section;
+                    font-weight: 700;
+                    color: Palette.ink-1;
+                    vertical-alignment: center;
+                }
+                close-touch := TouchArea {
+                    width: 24px;
+                    height: 24px;
+                    mouse-cursor: pointer;
+                    clicked => { root.close(); }
+                    Icon {
+                        svg-path: Icons.close;
+                        size: 16px;
+                        tint: close-touch.has-hover ? Palette.ink-1 : Palette.ink-3;
+                    }
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 6px;
+                    for row in rows: Rectangle {
+                        height: row-content.preferred-height + 16px;
+                        border-radius: Palette.r-sm;
+                        background: Palette.tier-base;
+                        border-width: 1px;
+                        border-color: Palette.line;
+
+                        row-content := VerticalLayout {
+                            width: parent.width - 20px;
+                            x: 10px;
+                            y: 8px;
+                            spacing: 3px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: space-between;
+                                Text {
+                                    text: row.label;
+                                    font-family: Palette.font-ui;
+                                    font-size: Type.secondary;
+                                    font-weight: 600;
+                                    color: Palette.ink-1;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    overflow: elide;
+                                }
+                                if row.state == "running": Spinner { spinner-size: 12px; }
+                                if row.state == "ok": Icon { svg-path: Icons.check; size: 13px; tint: Palette.ok; }
+                                if row.state == "failed": Icon { svg-path: Icons.close; size: 13px; tint: Palette.bad; }
+                            }
+                            Text {
+                                text: row.stage;
+                                font-family: Palette.font-ui;
+                                font-size: Type.min-label;
+                                color: row.state == "failed" ? Palette.bad : Palette.ink-3;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    if rows.length == 0: Text {
+                        text: "All quiet";
+                        font-family: Palette.font-ui;
+                        font-size: Type.secondary;
+                        color: Palette.ink-3;
+                    }
+                }
+            }
+        }
+    }
+}

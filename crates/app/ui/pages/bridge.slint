@@ -7,6 +7,7 @@ import { PrimaryButton, GhostButton, DangerButton } from "../components/buttons.
 import { Badge, EngineBadge } from "../components/badge.slint";
 import { Surface } from "../components/surface.slint";
 import { PageInfoButton } from "../components/page_guide.slint";
+import { Ops } from "../components/ops.slint";
 
 export struct VpsPeerRow {
     id: int,
@@ -21,8 +22,6 @@ export struct VpsPeerRow {
 
 export component BridgePage inherits VerticalLayout {
     in property <[VpsPeerRow]> rows: [];
-    in property <bool> pull-busy: false;
-    in property <bool> migrate-busy: false;
 
     callback open-guide();
     callback add-vps();
@@ -83,9 +82,9 @@ export component BridgePage inherits VerticalLayout {
             VerticalLayout {
                 alignment: center;
                 GhostButton {
-                    text: migrate-busy ? "Migrating..." : "Migrate DB -> DB";
+                    text: "Migrate DB -> DB";
                     icon-path: Icons.transfer;
-                    enabled: !migrate-busy;
+                    enabled: !Ops.is-busy("migrate", Ops.rev);
                     clicked => { root.open-migrate(); }
                 }
             }
@@ -101,7 +100,7 @@ export component BridgePage inherits VerticalLayout {
     }
 
     // Honest busy bar when pulling or migrating
-    if pull-busy || migrate-busy: Rectangle {
+    if Ops.is-busy("migrate", Ops.rev): Rectangle {
         height: 3px;
         border-radius: 2px;
         background: Palette.tier-raised;
@@ -263,9 +262,10 @@ export component BridgePage inherits VerticalLayout {
                                 alignment: center;
                                 PrimaryButton {
                                     text: "Pull";
+                                    op-key: "backup:vps:" + row.id;
+                                    busy-text: "Pulling";
                                     icon-path: Icons.download;
                                     small: true;
-                                    enabled: !pull-busy;
                                     a11y-label: "Pull from " + row.name;
                                     clicked => { root.pull-one(row.id); }
                                 }

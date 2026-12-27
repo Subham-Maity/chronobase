@@ -11,6 +11,7 @@ use chronobase_core::backup::RestoreTarget;
 use chronobase_core::bridge::{CreateVpsPeerInput, MigrateEndpoint, UpdateVpsPeerInput};
 use chronobase_core::connection::{CreateConnectionInput, DbKind, UpdateConnectionInput};
 use chronobase_core::offsite::S3Config;
+use chronobase_core::ops::OpSnapshot;
 use chronobase_core::retention::{CleanupFrequency, RetentionPolicy};
 use chronobase_core::schedule::{CreateScheduleInput, ScheduleFailureEvent};
 use chronobase_core::secret::Secret;
@@ -139,7 +140,11 @@ pub struct BackgroundRuntime {
 
 impl BackgroundRuntime {
     /// Starts the dedicated background OS thread with a `current_thread` tokio runtime.
-    pub fn start<F>(state: Arc<AppState>, on_command: F) -> Result<Self, std::io::Error>
+    pub fn start<F, G>(
+        state: Arc<AppState>,
+        on_command: F,
+        on_op_event: G,
+    ) -> Result<Self, std::io::Error>
     where
         F: Fn(
                 Arc<AppState>,
@@ -148,6 +153,7 @@ impl BackgroundRuntime {
             + Send
             + Sync
             + 'static,
+        G: Fn(OpSnapshot) + Send + Sync + 'static,
     {
         let (tx, mut rx) = mpsc::unbounded_channel::<AppCommand>();
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -174,6 +180,27 @@ impl BackgroundRuntime {
                     let mut failure_rx = state.schedule_runner.subscribe_failures();
 
                     let handler = Arc::new(on_command);
+                    let mut ops_rx = state.ops.subscribe();
+                    let mut ops_shutdown_rx = shutdown_rx.clone();
+                    let ops_handle = tokio::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                event = ops_rx.recv() => {
+                                    match event {
+                                        Ok(snapshot) => on_op_event(snapshot),
+                                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                                    }
+                                }
+                                changed = ops_shutdown_rx.changed() => {
+                                    if changed.is_err() || *ops_shutdown_rx.borrow() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    });
+
                     loop {
                         tokio::select! {
                             maybe_cmd = rx.recv() => {
@@ -206,6 +233,7 @@ impl BackgroundRuntime {
                     // Intentionally ignore: shutdown tasks log their own errors.
                     let _ = sched_handle.await;
                     let _ = flush_handle.await;
+                    let _ = ops_handle.await;
                 });
             })?;
 

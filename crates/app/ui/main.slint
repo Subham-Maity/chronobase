@@ -16,9 +16,12 @@ import { SetupPage } from "./pages/setup.slint";
 import { ReleasesPage, ReleaseRow } from "./pages/releases.slint";
 import { DangerPage } from "./pages/danger.slint";
 import { PageGuideModal } from "./components/page_guide.slint";
+import { Ops } from "./components/ops.slint";
+export { Ops }
+import { ActivityPanel, ActivityRow } from "./components/activity_panel.slint";
 import { AppTray } from "./tray.slint";
 
-export { AppTray, RecentBackupRow, GroupBreakdownRow, ToolDetailRow, ConnectionRow, BackupRow, ScheduleRow, VpsPeerRow, ReleaseRow, ToastMessage }
+export { AppTray, RecentBackupRow, GroupBreakdownRow, ToolDetailRow, ConnectionRow, BackupRow, ScheduleRow, VpsPeerRow, ReleaseRow, ToastMessage, ActivityRow }
 
 export component MainWindow inherits Window {
     title: "ChronoBase";
@@ -39,6 +42,11 @@ export component MainWindow inherits Window {
     in property <bool> mongo-ready: false;
     in property <string> mongo-path-text: "Checking...";
 
+    // Activity panel (D15 §2.5)
+    in-out property <bool> activity-panel-open: false;
+    in property <[ActivityRow]> activity-rows: [];
+    in property <int> activity-running-count: 0;
+
     // Dashboard
     in property <string> stat-conns: "0";
     in property <string> stat-targets-detail: "0 local · 0 VPS";
@@ -52,7 +60,6 @@ export component MainWindow inherits Window {
     in property <string> stat-next-cron-detail: "Create a schedule to automate";
     in property <string> dash-data-dir: "";
     in property <string> dash-bg-status: "Foreground only";
-    in property <bool> backup-all-busy: false;
     in property <[RecentBackupRow]> recent-rows: [];
     in property <[GroupBreakdownRow]> dash-group-rows: [];
     in property <[ToolDetailRow]> dash-tool-rows: [];
@@ -67,7 +74,6 @@ export component MainWindow inherits Window {
     in property <string> conn-type-filter-label: "All Types";
     in property <[string]> conn-group-options: ["All Groups"];
     in property <[string]> conn-type-options: ["All Types"];
-    in property <bool> backup-group-busy: false;
 
     // Backups
     in property <[BackupRow]> backup-rows: [];
@@ -97,8 +103,6 @@ export component MainWindow inherits Window {
 
     // VPS & Migrate
     in property <[VpsPeerRow]> vps-rows: [];
-    in-out property <bool> pull-busy: false;
-    in-out property <bool> migrate-busy: false;
 
     // Setup
     in property <bool> recheck-busy: false;
@@ -213,7 +217,7 @@ export component MainWindow inherits Window {
     in-out property <string> restore-other-url: "";
     in-out property <string> restore-partial-objects: "";
     in-out property <string> restore-confirm-input: "";
-    in-out property <bool> restore-busy: false;
+    property <string> restore-op-key: "restore:" + restore-backup-id;
     in-out property <bool> forensic-freeze: false;
 
     // Danger Modals state
@@ -467,6 +471,38 @@ export component MainWindow inherits Window {
                         spacing: 8px;
 
                         Rectangle {
+                            height: 32px;
+                            border-radius: Palette.r-sm;
+                            background: activity-touch.has-hover ? Palette.tier-hover : transparent;
+                            border-width: 1px;
+                            border-color: activity-running-count > 0 ? Palette.signal : Palette.line;
+
+                            activity-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { activity-panel-open = true; }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: space-between;
+                                Text {
+                                    text: activity-running-count > 0 ? activity-running-count + " running" : "All quiet";
+                                    font-family: Palette.font-ui;
+                                    font-size: Type.min-label;
+                                    font-weight: 500;
+                                    color: activity-running-count > 0 ? Palette.signal : Palette.ink-3;
+                                    vertical-alignment: center;
+                                }
+                                Icon {
+                                    svg-path: Icons.clock;
+                                    size: 13px;
+                                    tint: activity-running-count > 0 ? Palette.signal : Palette.ink-3;
+                                }
+                            }
+                        }
+
+                        Rectangle {
                             height: 44px;
                             border-radius: Palette.r-md;
                             background: bg-run-enabled ? Palette.ok-dim : Palette.tier-raised;
@@ -591,7 +627,6 @@ export component MainWindow inherits Window {
                 stat-next-cron-detail: root.stat-next-cron-detail;
                 dash-data-dir: root.dash-data-dir;
                 dash-bg-status: root.dash-bg-status;
-                backup-all-busy: root.backup-all-busy;
                 recent-rows: root.recent-rows;
                 group-rows: root.dash-group-rows;
                 tool-rows: root.dash-tool-rows;
@@ -609,7 +644,6 @@ export component MainWindow inherits Window {
                 type-filter-label: root.conn-type-filter-label;
                 group-options: root.conn-group-options;
                 type-options: root.conn-type-options;
-                backup-group-busy: root.backup-group-busy;
                 open-guide => { root.open-page-guide("connections"); }
                 add-connection => { root.open-add-connection(); }
                 add-vps => { root.open-add-vps(); }
@@ -646,8 +680,6 @@ export component MainWindow inherits Window {
 
             if active-page == "bridge": BridgePage {
                 rows: root.vps-rows;
-                pull-busy: root.pull-busy;
-                migrate-busy: root.migrate-busy;
                 open-guide => { root.open-page-guide("bridge"); }
                 add-vps => { root.open-add-vps(); }
                 open-migrate => { root.open-migrate-modal(); }
@@ -1063,11 +1095,18 @@ export component MainWindow inherits Window {
         }
     }
 
+    // ── Activity Panel (D15 §2.5) ──
+    ActivityPanel {
+        open: activity-panel-open;
+        rows: root.activity-rows;
+        close => { activity-panel-open = false; }
+    }
+
     // ── Restore Modal ──
     ModalOverlay {
         open: restore-modal-open;
         modal-width: 520px;
-        backdrop-clicked => { if !restore-busy { restore-modal-open = false; } }
+        backdrop-clicked => { if !Ops.is-busy(restore-op-key, Ops.rev) { restore-modal-open = false; } }
 
         VerticalLayout {
             spacing: 14px;
@@ -1267,17 +1306,20 @@ export component MainWindow inherits Window {
                 spacing: 10px;
                 GhostButton {
                     text: "Cancel";
-                    enabled: !restore-busy;
+                    enabled: !Ops.is-busy(restore-op-key, Ops.rev);
                     clicked => { restore-modal-open = false; }
                 }
                 if restore-mode == "same": DangerConfirmButton {
-                    text: restore-busy ? "Restoring..." : "Overwrite & restore";
-                    enabled: !restore-busy && restore-has-original && restore-confirm-input == restore-info-db;
+                    text: "Overwrite & restore";
+                    op-key: restore-op-key;
+                    busy-text: "Restoring...";
+                    enabled: restore-has-original && restore-confirm-input == restore-info-db;
                     clicked => { root.submit-restore(restore-backup-id, "same", "", ""); }
                 }
                 if restore-mode == "other": PrimaryButton {
-                    text: restore-busy ? "Restoring..." : "Push to target";
-                    enabled: !restore-busy;
+                    text: "Push to target";
+                    op-key: restore-op-key;
+                    busy-text: "Restoring...";
                     clicked => { root.submit-restore(restore-backup-id, "other", restore-other-url, restore-partial-objects); }
                 }
             }
@@ -1560,7 +1602,7 @@ export component MainWindow inherits Window {
     ModalOverlay {
         open: migrate-modal-open;
         modal-width: 480px;
-        backdrop-clicked => { if !migrate-busy { migrate-modal-open = false; } }
+        backdrop-clicked => { if !Ops.is-busy("migrate", Ops.rev) { migrate-modal-open = false; } }
 
         VerticalLayout {
             spacing: 14px;
@@ -1633,21 +1675,6 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if migrate-busy: Rectangle {
-                height: 3px;
-                border-radius: 2px;
-                background: Palette.tier-raised;
-                clip: true;
-
-                Rectangle {
-                    width: parent.width * 0.28;
-                    height: 3px;
-                    border-radius: 2px;
-                    background: Palette.signal;
-                    x: -self.width + (parent.width + self.width) * mod(animation-tick() / 1.2s, 1.0);
-                }
-            }
-
             Rectangle { height: 1px; background: Palette.line; }
 
             HorizontalLayout {
@@ -1655,12 +1682,14 @@ export component MainWindow inherits Window {
                 spacing: 10px;
                 GhostButton {
                     text: "Cancel";
-                    enabled: !migrate-busy;
+                    enabled: !Ops.is-busy("migrate", Ops.rev);
                     clicked => { migrate-modal-open = false; }
                 }
                 PrimaryButton {
-                    text: migrate-busy ? "Migrating..." : "Migrate now";
-                    enabled: !migrate-busy && migrate-src-id > 0 && migrate-dst-id > 0 && migrate-src-id != migrate-dst-id;
+                    text: "Migrate now";
+                    op-key: "migrate";
+                    busy-text: "Migrating...";
+                    enabled: migrate-src-id > 0 && migrate-dst-id > 0 && migrate-src-id != migrate-dst-id;
                     clicked => { root.submit-migrate(); }
                 }
             }

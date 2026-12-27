@@ -16,6 +16,7 @@ use chronobase_core::connection::{
     ConnectionRepository, ConnectionService, DefaultConnectionService, StoreConnectionRepository,
 };
 use chronobase_core::error::CoreError;
+use chronobase_core::ops::OperationHub;
 use chronobase_core::retention::{DefaultRetentionService, RetentionService};
 use chronobase_core::schedule::{
     DefaultScheduleService, ScheduleRepository, ScheduleRunner, ScheduleService,
@@ -53,6 +54,8 @@ pub struct AppState {
     pub updater_service: Arc<dyn UpdaterService>,
     /// Background cron scheduler runner.
     pub schedule_runner: Arc<ScheduleRunner>,
+    /// Progress tracking hub (D15): every long-running operation is linked to the UI by key.
+    pub ops: Arc<OperationHub>,
 }
 
 impl AppState {
@@ -76,6 +79,7 @@ impl AppState {
         let command_runner = Arc::new(TokioCommandRunner::new());
         let schedule_reload = Arc::new(Notify::new());
         let snapshot_op_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let ops = OperationHub::new();
 
         let connection_service: Arc<dyn ConnectionService> =
             Arc::new(DefaultConnectionService::new(Arc::clone(&conn_repo)));
@@ -87,7 +91,8 @@ impl AppState {
                 Arc::clone(&tool_discovery),
                 command_runner,
             )
-            .with_snapshot_lock(Arc::clone(&snapshot_op_lock)),
+            .with_snapshot_lock(Arc::clone(&snapshot_op_lock))
+            .with_ops(Arc::clone(&ops)),
         );
         let retention_service: Arc<dyn RetentionService> = Arc::new(DefaultRetentionService::new(
             Arc::clone(&store),
@@ -99,14 +104,17 @@ impl AppState {
             Arc::clone(&schedule_repo),
             Arc::clone(&schedule_reload),
         ));
-        let bridge_service: Arc<dyn BridgeService> = Arc::new(DefaultBridgeService::new(
-            Arc::clone(&store),
-            peer_repo,
-            conn_repo,
-            backup_repo,
-            Arc::clone(&backup_service),
-            Arc::clone(&tool_discovery),
-        ));
+        let bridge_service: Arc<dyn BridgeService> = Arc::new(
+            DefaultBridgeService::new(
+                Arc::clone(&store),
+                peer_repo,
+                conn_repo,
+                backup_repo,
+                Arc::clone(&backup_service),
+                Arc::clone(&tool_discovery),
+            )
+            .with_ops(Arc::clone(&ops)),
+        );
         let danger_service: Arc<dyn DangerService> =
             Arc::new(DefaultDangerService::new(Arc::clone(&store)));
         let settings_service: Arc<dyn SettingsService> = Arc::new(
@@ -130,6 +138,7 @@ impl AppState {
             tool_discovery,
             updater_service,
             schedule_runner,
+            ops,
         })
     }
 }

@@ -2,7 +2,8 @@
 // keyboard activation (Enter/Space), accessible metadata, and legacy thin wrappers.
 
 import { Palette, Type, Motion } from "../theme.slint";
-import { Icon } from "../icons.slint";
+import { Icon, Icons } from "../icons.slint";
+import { Ops, Spinner } from "./ops.slint";
 
 export component StoneButton inherits Rectangle {
     in property <string> text: "";
@@ -12,7 +13,13 @@ export component StoneButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> small: false;
     in property <string> a11y-label: text;
+    // OperationHub key (D15). Empty means this button has no progress tracking.
+    in property <string> op-key: "";
+    in property <string> busy-text: "";
     callback clicked();
+
+    property <bool> busy: op-key != "" && Ops.is-busy(op-key, Ops.rev);
+    property <string> op-result: op-key != "" ? Ops.result(op-key, Ops.rev) : "";
 
     height: small ? 32px : 38px;
     min-width: max(32px, content.preferred-width);
@@ -79,7 +86,41 @@ export component StoneButton inherits Rectangle {
         spacing: 7px;
         alignment: center;
 
-        if icon-path != "": VerticalLayout {
+        if busy: VerticalLayout {
+            alignment: center;
+            Spinner {
+                spinner-size: small ? 12px : 14px;
+                tint: kind == "primary" ? Palette.on-signal : Palette.signal;
+            }
+        }
+        if busy && root.busy-text != "": Text {
+            text: root.busy-text;
+            font-family: Palette.font-ui;
+            font-size: small ? Type.min-label : Type.secondary;
+            font-weight: 500;
+            color: kind == "primary" ? Palette.on-signal : Palette.ink-2;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if !busy && op-result != "": VerticalLayout {
+            alignment: center;
+            Icon {
+                svg-path: op-result == "ok" ? Icons.check : Icons.close;
+                size: small ? 14px : 15px;
+                tint: op-result == "ok" ? Palette.ok : Palette.bad;
+            }
+        }
+        if !busy && op-result != "": Text {
+            text: op-result == "ok" ? "Done" : "Failed";
+            font-family: Palette.font-ui;
+            font-size: small ? Type.min-label : Type.secondary;
+            font-weight: 500;
+            color: op-result == "ok" ? Palette.ok : Palette.bad;
+            vertical-alignment: center;
+        }
+
+        if !busy && op-result == "" && icon-path != "": VerticalLayout {
             alignment: center;
             Icon {
                 svg-path: icon-path;
@@ -92,7 +133,7 @@ export component StoneButton inherits Rectangle {
             }
         }
 
-        if root.text != "": Text {
+        if !busy && op-result == "" && root.text != "": Text {
             text: root.text;
             font-family: Palette.font-ui;
             font-size: small ? Type.min-label : Type.secondary;
@@ -107,7 +148,7 @@ export component StoneButton inherits Rectangle {
     }
 
     focus := FocusScope {
-        enabled: root.enabled;
+        enabled: root.enabled && !busy;
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == " ") {
                 root.clicked();
@@ -118,8 +159,8 @@ export component StoneButton inherits Rectangle {
     }
 
     touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: enabled ? pointer : not-allowed;
+        enabled: root.enabled && !busy;
+        mouse-cursor: (enabled && !busy) ? pointer : not-allowed;
         clicked => { root.clicked(); }
     }
 
