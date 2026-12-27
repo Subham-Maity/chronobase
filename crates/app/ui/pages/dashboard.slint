@@ -171,9 +171,11 @@ export component DashboardPage inherits VerticalLayout {
             Text {
                 text: stat-conns;
                 font-family: Palette.font-mono;
-                font-size: Type.hero;
+                font-size: root.width < 900px ? 26px : 36px;
                 font-weight: 500;
                 color: Palette.ink-1;
+                overflow: elide;
+                min-width: 0px;
             }
             Text {
                 text: "Tracked targets";
@@ -197,9 +199,11 @@ export component DashboardPage inherits VerticalLayout {
             Text {
                 text: stat-backups;
                 font-family: Palette.font-mono;
-                font-size: Type.hero;
+                font-size: root.width < 900px ? 26px : 36px;
                 font-weight: 500;
                 color: Palette.ink-1;
+                overflow: elide;
+                min-width: 0px;
             }
             Text {
                 text: "Total snapshots";
@@ -223,9 +227,11 @@ export component DashboardPage inherits VerticalLayout {
             Text {
                 text: stat-size;
                 font-family: Palette.font-mono;
-                font-size: Type.hero;
+                font-size: root.width < 900px ? 26px : 36px;
                 font-weight: 500;
                 color: Palette.ink-1;
+                overflow: elide;
+                min-width: 0px;
             }
             Text {
                 text: "Local storage";
