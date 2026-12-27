@@ -156,12 +156,14 @@ pub fn run_gui(state: Arc<AppState>, start_in_tray: bool) -> ExitCode {
         },
         {
             let busy = Arc::clone(&busy);
+            let ops = Arc::clone(&state.ops);
             let weak = window.as_weak();
             move |snapshot| {
                 let busy = Arc::clone(&busy);
+                let ops = Arc::clone(&ops);
                 let weak = weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
-                    busy::apply_snapshot(&busy, &weak, &snapshot);
+                    busy::apply_snapshot(&busy, &ops, &weak, &snapshot);
                 });
             }
         },

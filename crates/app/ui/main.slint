@@ -18,9 +18,10 @@ import { DangerPage } from "./pages/danger.slint";
 import { PageGuideModal } from "./components/page_guide.slint";
 import { Ops } from "./components/ops.slint";
 export { Ops }
+import { ActivityPanel, ActivityRow } from "./components/activity_panel.slint";
 import { AppTray } from "./tray.slint";
 
-export { AppTray, RecentBackupRow, GroupBreakdownRow, ToolDetailRow, ConnectionRow, BackupRow, ScheduleRow, VpsPeerRow, ReleaseRow, ToastMessage }
+export { AppTray, RecentBackupRow, GroupBreakdownRow, ToolDetailRow, ConnectionRow, BackupRow, ScheduleRow, VpsPeerRow, ReleaseRow, ToastMessage, ActivityRow }
 
 export component MainWindow inherits Window {
     title: "ChronoBase";
@@ -40,6 +41,11 @@ export component MainWindow inherits Window {
     in property <string> pg-path-text: "Checking...";
     in property <bool> mongo-ready: false;
     in property <string> mongo-path-text: "Checking...";
+
+    // Activity panel (D15 §2.5)
+    in-out property <bool> activity-panel-open: false;
+    in property <[ActivityRow]> activity-rows: [];
+    in property <int> activity-running-count: 0;
 
     // Dashboard
     in property <string> stat-conns: "0";
@@ -463,6 +469,38 @@ export component MainWindow inherits Window {
                         padding-top: Space.s12;
                         padding-bottom: Space.s12;
                         spacing: 8px;
+
+                        Rectangle {
+                            height: 32px;
+                            border-radius: Palette.r-sm;
+                            background: activity-touch.has-hover ? Palette.tier-hover : transparent;
+                            border-width: 1px;
+                            border-color: activity-running-count > 0 ? Palette.signal : Palette.line;
+
+                            activity-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { activity-panel-open = true; }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: space-between;
+                                Text {
+                                    text: activity-running-count > 0 ? activity-running-count + " running" : "All quiet";
+                                    font-family: Palette.font-ui;
+                                    font-size: Type.min-label;
+                                    font-weight: 500;
+                                    color: activity-running-count > 0 ? Palette.signal : Palette.ink-3;
+                                    vertical-alignment: center;
+                                }
+                                Icon {
+                                    svg-path: Icons.clock;
+                                    size: 13px;
+                                    tint: activity-running-count > 0 ? Palette.signal : Palette.ink-3;
+                                }
+                            }
+                        }
 
                         Rectangle {
                             height: 44px;
@@ -1055,6 +1093,13 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    // ── Activity Panel (D15 §2.5) ──
+    ActivityPanel {
+        open: activity-panel-open;
+        rows: root.activity-rows;
+        close => { activity-panel-open = false; }
     }
 
     // ── Restore Modal ──

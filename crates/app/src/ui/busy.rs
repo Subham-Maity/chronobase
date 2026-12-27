@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use chronobase_core::ops::{OpSnapshot, OpState};
+use chronobase_core::ops::{OpSnapshot, OpState, OperationHub};
 use slint::{ComponentHandle, Weak};
 
-use crate::ui::{MainWindow, Ops};
+use crate::ui::{ActivityRow, MainWindow, Ops};
 
 /// How long a "ok"/"failed" result stays visible on a button after the operation ends.
 const RESULT_VISIBLE: Duration = Duration::from_millis(2500);
@@ -116,10 +116,15 @@ fn bump_rev(window: &MainWindow) {
     ops.set_rev(ops.get_rev().wrapping_add(1));
 }
 
-/// Applies one [`chronobase_core::ops::OperationHub`] broadcast event to `busy`, keyed by
-/// `snapshot.id` so repeated events for the same run only start/end the key's count once —
-/// this is what makes overlapping operations on the same key safe (D15).
-pub fn apply_snapshot(busy: &BusyMap, weak: &Weak<MainWindow>, snap: &OpSnapshot) {
+/// Applies one [`OperationHub`] broadcast event to `busy`, keyed by `snapshot.id` so repeated
+/// events for the same run only start/end the key's count once — this is what makes
+/// overlapping operations on the same key safe (D15) — then refreshes the Activity panel.
+pub fn apply_snapshot(
+    busy: &BusyMap,
+    hub: &OperationHub,
+    weak: &Weak<MainWindow>,
+    snap: &OpSnapshot,
+) {
     let Some(window) = weak.upgrade() else {
         return;
     };
@@ -143,6 +148,41 @@ pub fn apply_snapshot(busy: &BusyMap, weak: &Weak<MainWindow>, snap: &OpSnapshot
         }
     }
     bump_rev(&window);
+    push_activity(&window, hub);
+}
+
+fn to_activity_row(snap: &OpSnapshot) -> ActivityRow {
+    let (state, stage) = match snap.state {
+        OpState::Running => ("running", snap.stage.clone()),
+        OpState::Succeeded => ("ok", "Done".to_string()),
+        OpState::Failed => (
+            "failed",
+            snap.error.clone().unwrap_or_else(|| "Failed".to_string()),
+        ),
+    };
+    ActivityRow {
+        key: snap.key.clone().into(),
+        label: snap.label.clone().into(),
+        stage: stage.into(),
+        state: state.into(),
+        when_text: snap.started_at.clone().into(),
+    }
+}
+
+/// Pushes every running operation plus the last 20 results into the Activity panel (D15 §2.5).
+fn push_activity(window: &MainWindow, hub: &OperationHub) {
+    let snapshots = hub.snapshot();
+    let running = snapshots
+        .iter()
+        .filter(|s| s.state == OpState::Running)
+        .count();
+    let rows: Vec<ActivityRow> = snapshots
+        .iter()
+        .take(running + 20)
+        .map(to_activity_row)
+        .collect();
+    window.set_activity_running_count(running as i32);
+    window.set_activity_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
 }
 
 /// Registers the `Ops` global's callbacks against `busy`. Call once, before the event loop runs.
