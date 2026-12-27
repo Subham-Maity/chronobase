@@ -66,7 +66,8 @@ pub fn run_ui_snapshots(out_dir: &Path) -> ExitCode {
     }
 }
 
-type Jobs = VecDeque<(String, u32, u32, fn(&MainWindow))>;
+type Setup = fn(&MainWindow);
+type Jobs = VecDeque<(String, u32, u32, Setup)>;
 
 /// Pops the next (name, width, height, setup) job, applies it, lets the event loop turn once,
 /// snapshots, then recurses; quits the event loop once the queue is empty.
@@ -125,7 +126,7 @@ fn reset_modals(w: &MainWindow) {
 }
 
 /// One entry per page, plus one per modal that opens on a given page.
-fn page_and_modal_jobs() -> &'static [(&'static str, fn(&MainWindow))] {
+fn page_and_modal_jobs() -> &'static [(&'static str, Setup)] {
     &[
         ("dashboard", |w| w.set_active_page("dashboard".into())),
         ("connections", |w| w.set_active_page("connections".into())),
