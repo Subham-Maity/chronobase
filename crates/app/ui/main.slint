@@ -3,7 +3,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette, Type, Space } from "./theme.slint";
 import { Icons, Icon, BrandMark } from "./icons.slint";
-import { NavItem, ToolPill } from "./components/nav_item.slint";
+import { NavItem } from "./components/nav_item.slint";
 import { PrimaryButton, GhostButton, DangerConfirmButton } from "./components/buttons.slint";
 import { FormField, Chip, CycleButton } from "./components/form_field.slint";
 import { ModalOverlay, ConfirmDialog, ToastMessage, ToastBanner } from "./components/modal.slint";
@@ -352,9 +352,12 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Navigation (top-aligned, no dead gap)
-                VerticalLayout {
+                // Navigation (top-aligned, no dead gap); scrolls instead of overflowing
+                // the sidebar once the nav list no longer fits at a short window height.
+                ScrollView {
                     vertical-stretch: 1;
+
+                    VerticalLayout {
                     alignment: start;
                     padding: Space.s12;
                     spacing: 2px;
@@ -438,6 +441,7 @@ export component MainWindow inherits Window {
                         danger: true;
                         active: active-page == "danger";
                         clicked => { active-page = "danger"; root.navigate("danger"); }
+                    }
                     }
                 }
 
@@ -557,23 +561,6 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Tool status pills
-                Rectangle {
-                    border-width: 1px;
-                    border-color: Palette.line;
-                    VerticalLayout {
-                        padding: Space.s16;
-                        spacing: 6px;
-                        ToolPill {
-                            label: pg-ready ? "pg_dump ready" : "pg_dump missing";
-                            ready: pg-ready;
-                        }
-                        ToolPill {
-                            label: mongo-ready ? "mongodump ready" : "mongodump missing";
-                            ready: mongo-ready;
-                        }
-                    }
-                }
             }
         }
 
