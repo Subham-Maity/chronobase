@@ -40,6 +40,10 @@ enum CliAction {
     PullVps {
         target: String,
     },
+    #[cfg(feature = "ui-snapshots")]
+    UiSnapshots {
+        out_dir: PathBuf,
+    },
     BackupAll,
     BackupGroup(String),
     BackupConn(u64),
@@ -119,6 +123,8 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut backup_conn: Option<u64> = None;
     let mut dry_run = false;
     let mut json_out = false;
+    #[cfg(feature = "ui-snapshots")]
+    let mut ui_snapshots_dir: Option<PathBuf> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -192,6 +198,13 @@ fn parse_args() -> Result<CliArgs, String> {
                     .ok_or_else(|| "--data-dir requires a path argument".to_string())?;
                 data_dir = Some(PathBuf::from(val));
             }
+            #[cfg(feature = "ui-snapshots")]
+            "--ui-snapshots" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--ui-snapshots requires an output directory".to_string())?;
+                ui_snapshots_dir = Some(PathBuf::from(val));
+            }
             "--all" => backup_all = true,
             "--group" => {
                 let val = args
@@ -204,6 +217,14 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             other => positional.push(other.to_string()),
         }
+    }
+
+    #[cfg(feature = "ui-snapshots")]
+    if let Some(out_dir) = ui_snapshots_dir {
+        return Ok(CliArgs {
+            data_dir,
+            action: CliAction::UiSnapshots { out_dir },
+        });
     }
 
     let action = if web {
@@ -870,6 +891,10 @@ fn main() -> ExitCode {
             println!("chronobase {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        #[cfg(feature = "ui-snapshots")]
+        CliAction::UiSnapshots { out_dir } => {
+            return ui::snapshots::run_ui_snapshots(&out_dir);
+        }
         _ => {}
     }
 
@@ -936,6 +961,9 @@ fn main() -> ExitCode {
         } => run_cli_drill(state, backup_id, &scratch_url),
         CliAction::Headless => run_headless(state),
         CliAction::Gui { start_in_tray } => ui::run_gui(state, start_in_tray),
+        // Always intercepted above, before AppState::build; kept here only for exhaustiveness.
+        #[cfg(feature = "ui-snapshots")]
+        CliAction::UiSnapshots { out_dir } => ui::snapshots::run_ui_snapshots(&out_dir),
         CliAction::Help
         | CliAction::Version
         | CliAction::AgentInit { .. }
