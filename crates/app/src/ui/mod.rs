@@ -2,6 +2,7 @@
 
 pub mod backups;
 pub mod bridge;
+pub mod busy;
 pub mod connections;
 pub mod danger;
 pub mod dashboard;
@@ -141,14 +142,30 @@ pub fn run_gui(state: Arc<AppState>, start_in_tray: bool) -> ExitCode {
     let weak = window.as_weak();
     let filters = Arc::new(Mutex::new(FilterState::default()));
     let filters_bg = Arc::clone(&filters);
+    let busy = busy::BusyMap::new();
+    busy::install(&window, &busy);
 
-    let rt = match BackgroundRuntime::start(Arc::clone(&state), move |st, cmd| {
-        let weak = weak.clone();
-        let filters = Arc::clone(&filters_bg);
-        Box::pin(async move {
-            handle_command(st, cmd, &weak, &filters).await;
-        })
-    }) {
+    let rt = match BackgroundRuntime::start(
+        Arc::clone(&state),
+        move |st, cmd| {
+            let weak = weak.clone();
+            let filters = Arc::clone(&filters_bg);
+            Box::pin(async move {
+                handle_command(st, cmd, &weak, &filters).await;
+            })
+        },
+        {
+            let busy = Arc::clone(&busy);
+            let weak = window.as_weak();
+            move |snapshot| {
+                let busy = Arc::clone(&busy);
+                let weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    busy::apply_snapshot(&busy, &weak, &snapshot);
+                });
+            }
+        },
+    ) {
         Ok(rt) => Rc::new(rt),
         Err(err) => {
             eprintln!("Failed to start background runtime: {err}");
