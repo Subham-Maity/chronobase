@@ -38,6 +38,8 @@ export component ConnectionsPage inherits VerticalLayout {
     callback delete-one(string, int);
 
     property <bool> compact: root.width < 820px;
+    property <length> col-source: 176px;
+    property <length> col-actions: 248px;
 
     padding: Space.s32;
     spacing: Space.s24;
@@ -174,9 +176,9 @@ export component ConnectionsPage inherits VerticalLayout {
                     padding-right: Space.s16;
                     spacing: Space.s12;
                     Text { text: "Database"; horizontal-stretch: 2; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    Text { text: "Source & Engine"; width: 176px; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    Text { text: "Source & Engine"; width: col-source; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
                     if !compact: Text { text: "Connection / Endpoint URL"; horizontal-stretch: 3; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    Text { text: "Actions"; width: 248px; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    Text { text: "Actions"; width: col-actions; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
                 }
             }
 
@@ -238,7 +240,7 @@ export component ConnectionsPage inherits VerticalLayout {
                                 }
 
                                 HorizontalLayout {
-                                    width: 176px;
+                                    width: col-source;
                                     alignment: start;
                                     spacing: 6px;
                                     VerticalLayout {
@@ -268,7 +270,7 @@ export component ConnectionsPage inherits VerticalLayout {
                                 }
 
                                 HorizontalLayout {
-                                    width: 248px;
+                                    width: col-actions;
                                     horizontal-stretch: 0;
                                     spacing: 6px;
                                     alignment: end;

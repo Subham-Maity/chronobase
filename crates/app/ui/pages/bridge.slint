@@ -32,6 +32,9 @@ export component BridgePage inherits VerticalLayout {
     callback delete-one(int);
 
     property <bool> compact: root.width < 820px;
+    property <length> col-engine: 108px;
+    property <length> col-fingerprint: 140px;
+    property <length> col-actions: 190px;
 
     padding: Space.s32;
     spacing: Space.s24;
@@ -167,10 +170,10 @@ export component BridgePage inherits VerticalLayout {
                     spacing: Space.s12;
                     Text { text: "VPS Peer"; horizontal-stretch: 2; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
                     if !compact: Text { text: "Endpoint"; horizontal-stretch: 2; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    Text { text: "Engine"; width: 108px; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    Text { text: "Engine"; width: col-engine; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
                     Text { text: "Target"; horizontal-stretch: 2; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    if !compact: Text { text: "Key SHA-256"; width: 140px; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
-                    Text { text: "Actions"; width: 190px; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    if !compact: Text { text: "Key SHA-256"; width: col-fingerprint; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
+                    Text { text: "Actions"; width: col-actions; font-family: Palette.font-ui; font-size: Type.min-label; font-weight: 500; color: Palette.ink-3; vertical-alignment: center; }
                 }
             }
 
@@ -219,7 +222,7 @@ export component BridgePage inherits VerticalLayout {
                         }
 
                         HorizontalLayout {
-                            width: 108px;
+                            width: col-engine;
                             alignment: start;
                             VerticalLayout {
                                 alignment: center;
@@ -243,7 +246,7 @@ export component BridgePage inherits VerticalLayout {
 
                         if !compact: Text {
                             text: row.fingerprint;
-                            width: 140px;
+                            width: col-fingerprint;
                             font-family: Palette.font-mono;
                             font-size: Type.min-label;
                             color: Palette.signal;
@@ -252,7 +255,7 @@ export component BridgePage inherits VerticalLayout {
                         }
 
                         HorizontalLayout {
-                            width: 190px;
+                            width: col-actions;
                             spacing: 6px;
                             alignment: end;
 
