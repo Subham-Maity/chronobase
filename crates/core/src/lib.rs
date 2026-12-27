@@ -11,6 +11,7 @@ pub mod constant;
 pub mod drill;
 pub mod error;
 pub mod offsite;
+pub mod ops;
 pub mod platform;
 pub mod retention;
 pub mod schedule;
