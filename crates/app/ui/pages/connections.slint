@@ -26,7 +26,10 @@ export component ConnectionsPage inherits VerticalLayout {
     in property <string> type-filter-label: "All Types";
     in property <[string]> group-options: ["All Groups"];
     in property <[string]> type-options: ["All Types"];
-    in property <bool> backup-group-busy: false;
+
+    // Same key format backup/service.rs's OperationHub uses (D15): the toolbar's filter
+    // label doubles as the group name, except its "All Groups" placeholder for no filter.
+    property <string> backup-group-key: "backup:group:" + (group-filter-label == "All Groups" ? "All" : group-filter-label);
 
     callback open-guide();
     callback add-connection();
@@ -119,10 +122,11 @@ export component ConnectionsPage inherits VerticalLayout {
             picked(idx) => { root.pick-type-filter(idx); }
         }
         GhostButton {
-            text: backup-group-busy ? "Backing up..." : "Back up group";
+            text: "Back up group";
+            op-key: backup-group-key;
+            busy-text: "Backing up...";
             icon-path: Icons.bolt;
             small: true;
-            enabled: !backup-group-busy;
             clicked => { root.backup-group(); }
         }
     }
@@ -283,6 +287,8 @@ export component ConnectionsPage inherits VerticalLayout {
                                         alignment: center;
                                         PrimaryButton {
                                             text: row.origin == "vps" ? "Pull" : "Back up";
+                                            op-key: (row.origin == "vps" ? "backup:vps:" : "backup:direct:") + row.id;
+                                            busy-text: row.origin == "vps" ? "Pulling" : "Backing up";
                                             icon-path: row.origin == "vps" ? Icons.download : Icons.bolt;
                                             small: true;
                                             a11y-label: "Back up " + row.name;
@@ -302,6 +308,8 @@ export component ConnectionsPage inherits VerticalLayout {
                                         alignment: center;
                                         WipeButton {
                                             text: "Wipe";
+                                            op-key: "wipe:" + row.id;
+                                            busy-text: "Wiping";
                                             a11y-label: "Wipe database " + row.name;
                                             clicked => { root.wipe-one(row.id); }
                                         }

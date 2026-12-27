@@ -7,6 +7,7 @@ import { PrimaryButton, GhostButton } from "../components/buttons.slint";
 import { Surface } from "../components/surface.slint";
 import { Badge, EngineBadge } from "../components/badge.slint";
 import { PageInfoButton } from "../components/page_guide.slint";
+import { Ops } from "../components/ops.slint";
 
 export struct RecentBackupRow {
     id: int,
@@ -53,7 +54,6 @@ export component DashboardPage inherits VerticalLayout {
     in property <string> stat-next-cron-detail: "No enabled schedule";
     in property <string> dash-data-dir: "";
     in property <string> dash-bg-status: "";
-    in property <bool> backup-all-busy: false;
     in property <[RecentBackupRow]> recent-rows: [];
     in property <[GroupBreakdownRow]> group-rows: [];
     in property <[ToolDetailRow]> tool-rows: [];
@@ -135,16 +135,17 @@ export component DashboardPage inherits VerticalLayout {
             VerticalLayout {
                 alignment: center;
                 PrimaryButton {
-                    text: backup-all-busy ? "Backing up..." : "Back up all";
+                    text: "Back up all";
+                    op-key: "backup:group:All";
+                    busy-text: "Backing up...";
                     icon-path: Icons.bolt;
-                    enabled: !backup-all-busy;
                     a11y-label: "Back up all connections and VPS peers";
                     clicked => { root.backup-all(); }
                 }
             }
         }
 
-        if backup-all-busy: Rectangle {
+        if Ops.is-busy("backup:group:All", Ops.rev): Rectangle {
             height: 3px;
             border-radius: 2px;
             background: Palette.tier-raised;
@@ -396,9 +397,10 @@ export component DashboardPage inherits VerticalLayout {
                                     alignment: center;
                                     GhostButton {
                                         text: "Back up";
+                                        op-key: "backup:group:" + g.group-name;
+                                        busy-text: "...";
                                         icon-path: Icons.bolt;
                                         small: true;
-                                        enabled: !backup-all-busy;
                                         clicked => { root.backup-group-now(g.group-name); }
                                     }
                                 }
