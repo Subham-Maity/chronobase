@@ -516,6 +516,7 @@ fn wire_callbacks(
                     });
                 } else {
                     let existing_timeout = state_opt_timeout(&st, edit_id as u64);
+                    let existing_pg_jobs = state_opt_pg_jobs(&st, edit_id as u64);
                     rt.send(AppCommand::UpdateConnection {
                         id: edit_id as u64,
                         input: UpdateConnectionInput {
@@ -527,7 +528,7 @@ fn wire_callbacks(
                             retention,
                             backup_timeout_secs: existing_timeout,
                             pg_format: parsed_fmt,
-                            pg_jobs: None,
+                            pg_jobs: existing_pg_jobs,
                             include_globals,
                         },
                     });
@@ -938,11 +939,13 @@ fn wire_callbacks(
     }
     {
         let rt = Rc::clone(rt);
+        let st = Arc::clone(state);
         let weak = window.as_weak();
         window.on_save_security_offsite(move || {
             let Some(w) = weak.upgrade() else {
                 return;
             };
+            let existing = st.settings_service.get();
             let min_free_disk_mb = w.get_sec_min_disk_mb().trim().parse::<u64>().unwrap_or(256);
             let secret_raw = w.get_s3_secret_key().to_string();
             let s3_secret_key = if secret_raw.trim().is_empty() {
@@ -954,30 +957,28 @@ fn wire_callbacks(
                 encrypt_at_rest: w.get_sec_encrypt(),
                 compress_backups: w.get_sec_compress(),
                 min_free_disk_mb,
-                s3: S3Config {
-                    enabled: w.get_s3_enabled(),
-                    endpoint: w.get_s3_endpoint().to_string(),
-                    bucket: w.get_s3_bucket().to_string(),
-                    region: w.get_s3_region().to_string(),
-                    prefix: w.get_s3_prefix().to_string(),
-                    access_key: w.get_s3_access_key().to_string(),
-                    secret_key: String::new(),
-                    force_path_style: true,
-                    local_cache_limit_mb: None,
-                    object_lock_mode: None,
-                    object_lock_days: None,
-                },
+                s3: merge_s3_config(
+                    &existing.s3,
+                    w.get_s3_enabled(),
+                    w.get_s3_endpoint().to_string(),
+                    w.get_s3_bucket().to_string(),
+                    w.get_s3_region().to_string(),
+                    w.get_s3_prefix().to_string(),
+                    w.get_s3_access_key().to_string(),
+                ),
                 s3_secret_key,
             });
         });
     }
     {
         let rt = Rc::clone(rt);
+        let st = Arc::clone(state);
         let weak = window.as_weak();
         window.on_save_alerts(move || {
             let Some(w) = weak.upgrade() else {
                 return;
             };
+            let existing = st.settings_service.get();
             let opt = |s: slint::SharedString| {
                 let t = s.trim().to_string();
                 if t.is_empty() { None } else { Some(t) }
@@ -994,19 +995,18 @@ fn wire_callbacks(
                 || (telegram_bot_token.is_some() && telegram_chat_id.is_some())
                 || heartbeat_url.is_some();
             rt.send(AppCommand::UpdateAlerts {
-                alerts: AlertConfig {
+                alerts: merge_alert_config(
+                    &existing.alerts,
                     enabled,
-                    notify_on_success: false,
-                    notify_on_failure: true,
-                    webhook_url,
-                    slack_webhook_url,
-                    discord_webhook_url,
-                    telegram_bot_token,
-                    telegram_chat_id,
-                    heartbeat_url,
-                    quiet_hours_start: None,
-                    quiet_hours_end: None,
-                },
+                    AlertUrls {
+                        webhook_url,
+                        slack_webhook_url,
+                        discord_webhook_url,
+                        telegram_bot_token,
+                        telegram_chat_id,
+                        heartbeat_url,
+                    },
+                ),
             });
         });
     }
@@ -2565,6 +2565,68 @@ fn state_opt_timeout(st: &Arc<AppState>, id: u64) -> Option<u64> {
         .and_then(|c| c.backup_timeout_secs)
 }
 
+/// Reads the saved `pg_jobs` for a connection, so editing it without a `pg_jobs` form field
+/// never silently clears the value.
+fn state_opt_pg_jobs(st: &Arc<AppState>, id: u64) -> Option<u32> {
+    st.connection_service.get(id).ok().and_then(|c| c.pg_jobs)
+}
+
+/// Builds the `S3Config` to save from the Security & Offsite form fields, keeping
+/// `force_path_style`, `local_cache_limit_mb` and Object Lock from the saved config since the
+/// UI has no fields for them.
+fn merge_s3_config(
+    existing: &S3Config,
+    enabled: bool,
+    endpoint: String,
+    bucket: String,
+    region: String,
+    prefix: String,
+    access_key: String,
+) -> S3Config {
+    S3Config {
+        enabled,
+        endpoint,
+        bucket,
+        region,
+        prefix,
+        access_key,
+        secret_key: String::new(),
+        force_path_style: existing.force_path_style,
+        local_cache_limit_mb: existing.local_cache_limit_mb,
+        object_lock_mode: existing.object_lock_mode.clone(),
+        object_lock_days: existing.object_lock_days,
+    }
+}
+
+/// The Alerts form's editable outbound destinations.
+struct AlertUrls {
+    webhook_url: Option<String>,
+    slack_webhook_url: Option<String>,
+    discord_webhook_url: Option<String>,
+    telegram_bot_token: Option<String>,
+    telegram_chat_id: Option<String>,
+    heartbeat_url: Option<String>,
+}
+
+/// Builds the `AlertConfig` to save from the Alerts form fields, keeping `notify_on_success`,
+/// `notify_on_failure` and quiet hours from the saved config since the UI has no fields for
+/// them.
+fn merge_alert_config(existing: &AlertConfig, enabled: bool, urls: AlertUrls) -> AlertConfig {
+    AlertConfig {
+        enabled,
+        notify_on_success: existing.notify_on_success,
+        notify_on_failure: existing.notify_on_failure,
+        webhook_url: urls.webhook_url,
+        slack_webhook_url: urls.slack_webhook_url,
+        discord_webhook_url: urls.discord_webhook_url,
+        telegram_bot_token: urls.telegram_bot_token,
+        telegram_chat_id: urls.telegram_chat_id,
+        heartbeat_url: urls.heartbeat_url,
+        quiet_hours_start: existing.quiet_hours_start,
+        quiet_hours_end: existing.quiet_hours_end,
+    }
+}
+
 fn parse_db_kind(s: &str) -> DbKind {
     match s {
         "mongodb" => DbKind::Mongodb,
@@ -2608,4 +2670,157 @@ fn build_retention_from_ui(
         _ => CleanupFrequency::Daily,
     };
     Ok((policy, frequency))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("chronobase_uimod_{label}_{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp");
+        dir
+    }
+
+    #[test]
+    fn saving_security_offsite_preserves_fields_without_ui_controls() {
+        let existing = S3Config {
+            enabled: true,
+            endpoint: "https://old.example.com".into(),
+            bucket: "old-bucket".into(),
+            region: "old-region".into(),
+            prefix: "old-prefix".into(),
+            access_key: "OLDKEY".into(),
+            secret_key: "ignored".into(),
+            force_path_style: false,
+            local_cache_limit_mb: Some(512),
+            object_lock_mode: Some("GOVERNANCE".into()),
+            object_lock_days: Some(30),
+        };
+
+        let saved = merge_s3_config(
+            &existing,
+            true,
+            "https://new.example.com".into(),
+            "new-bucket".into(),
+            "new-region".into(),
+            "new-prefix".into(),
+            "NEWKEY".into(),
+        );
+
+        assert_eq!(saved.endpoint, "https://new.example.com");
+        assert_eq!(saved.bucket, "new-bucket");
+        assert_eq!(saved.secret_key, "");
+        assert!(
+            !saved.force_path_style,
+            "force_path_style must survive a save"
+        );
+        assert_eq!(saved.local_cache_limit_mb, Some(512));
+        assert_eq!(saved.object_lock_mode.as_deref(), Some("GOVERNANCE"));
+        assert_eq!(saved.object_lock_days, Some(30));
+    }
+
+    #[test]
+    fn saving_alerts_preserves_fields_without_ui_controls() {
+        let existing = AlertConfig {
+            enabled: true,
+            notify_on_success: true,
+            notify_on_failure: false,
+            webhook_url: Some("https://old.example.com/hook".into()),
+            slack_webhook_url: None,
+            discord_webhook_url: None,
+            telegram_bot_token: None,
+            telegram_chat_id: None,
+            heartbeat_url: None,
+            quiet_hours_start: Some(22),
+            quiet_hours_end: Some(7),
+        };
+
+        let saved = merge_alert_config(
+            &existing,
+            true,
+            AlertUrls {
+                webhook_url: Some("https://new.example.com/hook".into()),
+                slack_webhook_url: None,
+                discord_webhook_url: None,
+                telegram_bot_token: None,
+                telegram_chat_id: None,
+                heartbeat_url: None,
+            },
+        );
+
+        assert_eq!(
+            saved.webhook_url.as_deref(),
+            Some("https://new.example.com/hook")
+        );
+        assert!(
+            saved.notify_on_success,
+            "notify_on_success must survive a save"
+        );
+        assert!(
+            !saved.notify_on_failure,
+            "notify_on_failure must survive a save"
+        );
+        assert_eq!(saved.quiet_hours_start, Some(22));
+        assert_eq!(saved.quiet_hours_end, Some(7));
+    }
+
+    #[test]
+    fn editing_a_connection_preserves_pg_jobs() {
+        let dir = temp_dir("pgjobs");
+        let state = Arc::new(AppState::build(&dir).expect("build state"));
+
+        let created = state
+            .connection_service
+            .create(CreateConnectionInput {
+                name: "Prod".into(),
+                group_name: "".into(),
+                db_type: DbKind::Postgres,
+                url: Secret::new("postgresql://user:pass@localhost:5432/db"),
+                notes: "".into(),
+                retention: None,
+                backup_timeout_secs: None,
+                pg_format: Default::default(),
+                pg_jobs: Some(4),
+                include_globals: false,
+            })
+            .expect("create");
+
+        // Mirrors on_save_connection: read the saved pg_jobs before building the update,
+        // since the edit form has no pg_jobs field of its own.
+        let preserved_pg_jobs = state_opt_pg_jobs(&state, created.id);
+        let preserved_timeout = state_opt_timeout(&state, created.id);
+        assert_eq!(preserved_pg_jobs, Some(4));
+
+        state
+            .connection_service
+            .update(
+                created.id,
+                UpdateConnectionInput {
+                    name: "Prod Renamed".into(),
+                    group_name: "Default".into(),
+                    db_type: DbKind::Postgres,
+                    url: Secret::new("postgresql://user:pass@localhost:5432/db"),
+                    notes: "".into(),
+                    retention: None,
+                    backup_timeout_secs: preserved_timeout,
+                    pg_format: Default::default(),
+                    pg_jobs: preserved_pg_jobs,
+                    include_globals: false,
+                },
+            )
+            .expect("update");
+
+        let after = state.connection_service.get(created.id).expect("get");
+        assert_eq!(after.pg_jobs, Some(4), "pg_jobs must survive an edit");
+
+        drop(state);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
